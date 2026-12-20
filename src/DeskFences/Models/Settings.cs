@@ -19,6 +19,10 @@ sealed class Settings
     public bool IconClick { get; set; }
     /// <summary>Procura versão nova no GitHub ao abrir.</summary>
     public bool CheckUpdates { get; set; } = true;
+    /// <summary>Lixeira como botão próprio, fora das cercas.</summary>
+    public bool TrashButton { get; set; }
+    /// <summary>Itens deixados soltos na tela, fora das cercas.</summary>
+    public List<Loose> Loose { get; set; } = [];
     /// <summary>Quantas vezes cada item foi aberto por aqui (para "mais usados"). Só fica neste computador.</summary>
     public Dictionary<string, int> Opens { get; set; } = [];
     /// <summary>Itens novos vão direto para Jogos, Lojas, Utilitários... (se a cerca existir).</summary>
@@ -128,3 +132,5 @@ sealed class Categories
         return this;
     }
 }
+
+sealed record Loose(string Key, int X, int Y);

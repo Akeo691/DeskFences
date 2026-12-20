@@ -34,6 +34,8 @@ Mude `<Version>` em `src/DeskFences/DeskFences.csproj`, faça o commit e envie a
 | Busca rápida | `Ctrl+Alt+F8` ou clique do meio no papel de parede |
 | Peek (cercas na frente) | `Ctrl+Alt+F9` |
 | Modo privacidade | `Ctrl+Alt+F10` |
+| Deixar um item solto na tela | arrastar de dentro da cerca para o fundo; para guardar, arrastar até uma cerca ou botão direito > Voltar para a cerca |
+| Lixeira fora das cercas | Configurações > Geral; arrastar o item até o botão no canto |
 | Soltar item sobre uma aba | entrega o item àquela cerca |
 | Propriedades da cerca | botão direito no título > Propriedades: cor de fundo e do título, tema, "Mostrar como lista", título (sempre, ao passar o mouse ou oculto) |
 | Privacidade por cerca | botão direito no título > "Privacidade sempre nesta cerca", ou em Propriedades: **Na privacidade, revelar** = ao passar o mouse, quando a Área de Trabalho está ativa, ou nunca; e o que esconder (título, nomes, ícones) |

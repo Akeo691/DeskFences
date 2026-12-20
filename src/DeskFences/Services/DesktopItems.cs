@@ -9,6 +9,7 @@ namespace DeskFences.Services;
 static class DesktopItems
 {
     const string RecycleBin = "{645FF040-5081-101B-9F08-00AA002F954E}";
+    public const string RecycleBinKey = "::" + RecycleBin;
     static readonly string[] appExtensions = [".lnk", ".url", ".exe", ".bat", ".cmd", ".appref-ms"];
     public static readonly string[] Folders =
     [

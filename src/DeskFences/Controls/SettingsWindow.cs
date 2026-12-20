@@ -108,6 +108,7 @@ static class SettingsWindow
             row = Switch(page, "Botões em linha", "Junta os botões no alto da tela.", settings.IconRow, v => { settings.IconRow = v; manager.Restyle(); });
             click = Switch(page, "Abrir só com clique", "Desligado, a cerca abre ao passar o mouse.", settings.IconClick, v => settings.IconClick = v);
             row.IsEnabled = click.IsEnabled = settings.IconMode;
+            Switch(page, "Lixeira fora das cercas", "Um botão no canto inferior direito. Arraste itens até ele para excluir.", settings.TrashButton, manager.SetTrashButton);
             Section(page, "Cercas");
             Switch(page, "Ajuste automático", "O tamanho da cerca acompanha a quantidade de ícones.", settings.AutoSize, v => { settings.AutoSize = v; manager.Restyle(); });
             Switch(page, "Recolher com duplo clique", "Duplo clique no nome da cerca recolhe e expande.", settings.DoubleClickRollUp, v => settings.DoubleClickRollUp = v);

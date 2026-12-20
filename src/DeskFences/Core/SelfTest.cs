@@ -169,6 +169,8 @@ static class SelfTest
         Check(!new[] { windows + "X", @"C:\WindowsX", DesktopItems.Folders[0], @"::{645FF040-5081-101B-9F08-00AA002F954E}",
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "..", "Users") }
             .Any(PathGuard.IsProtected), "fora da guarda: WindowsX, Área de Trabalho, Lixeira, Program Files\\..\\Users");
+        var comum = Path.Combine(DesktopItems.Folders[0], "b.txt");
+        Check(string.Join("|", PathGuard.Recyclable([DesktopItems.RecycleBinKey, Path.Combine(windows, "x.dll"), comum])) == comum, "soltar na Lixeira: só arquivos comuns");
         var allUsers = Path.Combine(Path.GetPathRoot(windows)!, "Users", "All Users"); // link do sistema para ProgramData
         if (Directory.Exists(allUsers)) Check(PathGuard.IsProtected(allUsers) && PathGuard.IsProtected(Path.Combine(allUsers, "Microsoft")), "link para pasta do sistema protegido, também numa pasta acima (All Users\\Microsoft)");
         var systemDrive = Path.GetPathRoot(windows)!;

@@ -25,6 +25,10 @@ static class PathGuard
         return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
     }
 
+    /// <summary>O que pode ir para a Lixeira: arquivos de verdade, fora das pastas do sistema.</summary>
+    public static List<string> Recyclable(IEnumerable<string> keys) =>
+        keys.Where(k => !k.StartsWith("::", StringComparison.Ordinal) && !IsProtected(k)).ToList();
+
     public static bool IsProtected(string path)
     {
         if (path.StartsWith("::", StringComparison.Ordinal)) return false; // itens virtuais do Shell (Lixeira etc.)

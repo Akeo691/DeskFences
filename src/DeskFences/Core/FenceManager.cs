@@ -26,10 +26,22 @@ sealed class FenceManager : IDisposable
     readonly Lasso lasso;
     readonly Dictionary<string, Fence> pending = new(StringComparer.OrdinalIgnoreCase);
     nint menuOwner;
+    readonly List<IconWindow> icons = [];
+    IconWindow? catcher;
+    IReadOnlyList<string>? dragging;
     bool hidden, frozen, deferred;
 
     public Dictionary<string, DesktopItem> Items { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
-    public IReadOnlyList<string>? Dragging { get; set; }
+    public IReadOnlyList<string>? Dragging
+    {
+        get => dragging;
+        set
+        {
+            dragging = value;
+            var on = value is not null;
+            ui.TryEnqueue(() => Catch(on && dragging is not null)); // fora do evento de início do arraste
+        }
+    }
     public bool Peeking { get; private set; }
     public bool DesktopActive { get; private set; }
     public List<FenceWindow> SelectedFences => windows.Where(w => w.Selected).ToList();
@@ -51,6 +63,8 @@ sealed class FenceManager : IDisposable
             DesktopFocused = focused =>
             {
                 if (focused && deferred) { deferred = false; Refresh(); }
+                // Depois do Win+D o Windows deixa as cercas no alto e o bloqueio do FenceHost o impede de abaixá-las.
+                if (!focused && !Peeking) LowerOthers(null);
                 if (DesktopActive == focused) return;
                 DesktopActive = focused;
                 foreach (var w in windows) w.DesktopChanged();
@@ -97,6 +111,9 @@ sealed class FenceManager : IDisposable
             Layout.Move(Settings, [key], fence);
             pending.Remove(key);
         }
+        // Com o botão próprio, a Lixeira sai das cercas (volta ao desligar).
+        if (Settings.TrashButton) items = items.Where(i => !i.Key.Equals(DesktopItems.RecycleBinKey, StringComparison.OrdinalIgnoreCase)).ToList();
+        items = items.Where(i => !IsLoose(i.Key)).ToList();
         Layout.Assign(Settings, items, RuleList,
             item => SmartCategorizer.Learned(Settings, Categories, item.Key),
             item => Settings.SmartOrganize && SmartCategorizer.Classify(item, Categories) is { } kind ? SmartCategorizer.Find(Settings.Fences, kind, Categories) : null);
@@ -109,6 +126,7 @@ sealed class FenceManager : IDisposable
         if (SHQueryUserNotificationState(out var state) == 0 && state is 3 or 4) { deferred = true; return; }
         if (!Read()) return;
         foreach (var w in windows) w.LoadItems();
+        SyncIcons();
         IconLoader.Keep(Items.Keys.Concat(windows.SelectMany(w => w.ShownKeys)));
         Save();
     }
@@ -138,6 +156,8 @@ sealed class FenceManager : IDisposable
             SettingsStore.SaveCategories(Categories);
         }
         if (Settings.Opens.Remove(from, out var opens)) Settings.Opens[to] = opens;
+        for (var n = 0; n < Settings.Loose.Count; n++)
+            if (Settings.Loose[n].Key.Equals(from, StringComparison.OrdinalIgnoreCase)) Settings.Loose[n] = Settings.Loose[n] with { Key = to };
         foreach (var fence in Settings.Fences)
         {
             var i = fence.Items.FindIndex(k => k.Equals(from, StringComparison.OrdinalIgnoreCase));
@@ -167,6 +187,7 @@ sealed class FenceManager : IDisposable
             if (fence.TabOf is not null && !Settings.Fences.Any(f => f.Id == fence.TabOf && f.TabOf is null && f != fence))
                 fence.TabOf = null; // hospedeira sumiu: volta a ser independente
         foreach (var fence in Settings.Fences.Where(f => f.TabOf is null)) windows.Add(new FenceWindow(this, fence));
+        SyncIcons();
         if (hidden) SetHidden(true);
         SyncWatchers();
     }
@@ -321,9 +342,11 @@ sealed class FenceManager : IDisposable
         Save();
     }
 
-    public void LowerOthers(FenceWindow top)
+    public void LowerOthers(FenceWindow? top)
     {
+        foreach (var w in icons) SetWindowPos(w.Hwnd, HWND_BOTTOM, 0, 0, 0, 0, 0x13);
         foreach (var w in windows.Where(w => w != top)) SetWindowPos(w.Hwnd, HWND_BOTTOM, 0, 0, 0, 0, 0x13); // NOSIZE | NOMOVE | NOACTIVATE
+        if (catcher is not null && dragging is not null) SetWindowPos(catcher.Hwnd, HWND_BOTTOM, 0, 0, 0, 0, 0x13);
     }
 
     public void Properties(Fence fence) => Dialogs.Properties(fence, Restyle, Save);
@@ -373,6 +396,7 @@ sealed class FenceManager : IDisposable
     {
         hidden = value;
         foreach (var w in windows) ShowWindow(w.Hwnd, value ? SW_HIDE : 8); // SHOWNA
+        foreach (var w in icons) ShowWindow(w.Hwnd, value ? SW_HIDE : 8);
     }
 
     public void TogglePeek()
@@ -389,6 +413,11 @@ sealed class FenceManager : IDisposable
                 SetWindowPos(w.Hwnd, -2, 0, 0, 0, 0, flags);
                 SetWindowPos(w.Hwnd, HWND_BOTTOM, 0, 0, 0, 0, flags);
             }
+        }
+        foreach (var w in icons)
+        {
+            SetWindowPos(w.Hwnd, Peeking ? -1 : -2, 0, 0, 0, 0, 0x13);
+            if (!Peeking) SetWindowPos(w.Hwnd, HWND_BOTTOM, 0, 0, 0, 0, 0x13);
         }
         FenceHost.AllowRaise = false;
         foreach (var w in windows) w.DesktopChanged();
@@ -455,6 +484,102 @@ sealed class FenceManager : IDisposable
         Save();
     }
 
+    // ---------- fora das cercas: Lixeira e itens soltos ----------
+
+    public void SetTrashButton(bool value)
+    {
+        Settings.TrashButton = value;
+        Save();
+        Refresh();
+    }
+
+    public void OpenTrash(nint hwnd) => Shell.Open(DesktopItems.RecycleBinKey, hwnd);
+
+    public void TrashMenu() => ShellMenu.Show(menuOwner, [DesktopItems.RecycleBinKey]); // abrir, esvaziar
+
+    public void Trash(IReadOnlyList<string> keys)
+    {
+        var files = PathGuard.Recyclable(keys);
+        if (files.Count > 0) Shell.Recycle(menuOwner, files); // vai para a Lixeira, dá para restaurar
+    }
+
+    bool IsLoose(string key) => Settings.Loose.Any(l => l.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Deixa os itens soltos a partir do ponto (tela).</summary>
+    public void Loosen(IReadOnlyList<string> keys, int x, int y)
+    {
+        foreach (var (key, i) in keys.Where(Items.ContainsKey).Select((k, i) => (k, i)))
+        {
+            Settings.Loose.RemoveAll(l => l.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+            Settings.Loose.Add(new(key, x - 40 + i * 90, y - 40));
+        }
+        Refresh();
+        SyncIcons();
+    }
+
+    void Keep(string key)
+    {
+        Settings.Loose.RemoveAll(l => l.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+        Refresh(); // sem estar solto, Assign o devolve a uma cerca
+        SyncIcons();
+    }
+
+    /// <summary>Ícone solto largado: na Lixeira, numa cerca, ou só mudou de lugar.</summary>
+    public void Released(string key, int x, int y, int left, int top)
+    {
+        bool Has(Box b) => x >= b.X && x < b.Right && y >= b.Y && y < b.Bottom;
+        if (icons.Any(w => w.Key.Length == 0 && Has(w.Frame))) { Trash([key]); SyncIcons(); return; }
+        if (windows.FirstOrDefault(w => Has(w.Frame)) is { Tab.Folder: null } fence)
+        {
+            var target = fence.Tab;
+            Keep(key);
+            Drop([key], target, learn: true);
+            return;
+        }
+        var i = Settings.Loose.FindIndex(l => l.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+        if (i >= 0) Settings.Loose[i] = new(key, left, top);
+        Save();
+    }
+
+    public void LooseMenu(string key)
+    {
+        switch (PopupMenu.Show(menuOwner, ("Abrir", false), ("Voltar para a cerca", false), ("Mais opções...", false)))
+        {
+            case 0: Open(key, menuOwner); break;
+            case 1: Keep(key); break;
+            case 2 when !PathGuard.IsProtected(key): ShellMenu.Show(menuOwner, [key]); break;
+        }
+    }
+
+    void SyncIcons()
+    {
+        if (Items.Count > 0) Settings.Loose.RemoveAll(l => !Items.ContainsKey(l.Key)); // apagado ou renomeado fora
+        var wanted = Settings.Loose.Select(l => l.Key).ToList();
+        if (Settings.TrashButton) wanted.Add("");
+        foreach (var gone in icons.Where(w => !wanted.Contains(w.Key, StringComparer.OrdinalIgnoreCase)).ToList())
+        {
+            icons.Remove(gone);
+            try { gone.Close(); } catch (COMException) { }
+        }
+        foreach (var key in wanted)
+            if (icons.FirstOrDefault(w => w.Key.Equals(key, StringComparison.OrdinalIgnoreCase)) is { } there) there.Place();
+            else icons.Add(new IconWindow(this, key.Length == 0 ? IconWindow.Kind.Trash : IconWindow.Kind.Loose, key));
+        if (hidden) SetHidden(true);
+    }
+
+    // Durante o arraste de itens, uma camada quase invisível sobre o papel de parede (abaixo das cercas) recebe o que for largado.
+    void Catch(bool on)
+    {
+        if (on)
+        {
+            catcher ??= new IconWindow(this, IconWindow.Kind.Catcher);
+            catcher.Place();
+            ShowWindow(catcher.Hwnd, 8); // SHOWNA
+            SetWindowPos(catcher.Hwnd, HWND_BOTTOM, 0, 0, 0, 0, 0x13);
+        }
+        else if (catcher is not null) ShowWindow(catcher.Hwnd, SW_HIDE);
+    }
+
     // ---------- itens ----------
 
     public void Open(string key, nint hwnd)
@@ -498,6 +623,7 @@ sealed class FenceManager : IDisposable
         else
         {
             var here = paths.Where(Items.ContainsKey).ToList();
+            if (Settings.Loose.RemoveAll(l => here.Contains(l.Key, StringComparer.OrdinalIgnoreCase)) > 0) SyncIcons();
             if (here.Count > 0)
             {
                 // Só o arraste do usuário ensina (não as regras nem a organização automática).
