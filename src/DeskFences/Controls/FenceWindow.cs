@@ -1,0 +1,703 @@
+﻿using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
+using DeskFences.Core;
+using DeskFences.Interop;
+using DeskFences.Models;
+using DeskFences.Services;
+using Microsoft.UI.Input;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Markup;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.UI;
+using static DeskFences.Interop.Native;
+using Layout = DeskFences.Core.Layout;
+
+namespace DeskFences.Controls;
+
+/// <summary>Uma janela de cerca; com abas, hospeda várias cercas/portais.</summary>
+sealed class FenceWindow : Window
+{
+    sealed class Card : Grid
+    {
+        public void Cursor(InputSystemCursorShape shape) => ProtectedCursor = InputSystemCursor.Create(shape);
+    }
+
+    /// <summary>A cerca hospedeira: posição, tamanho e fundo da janela.</summary>
+    public Fence Data { get; }
+    /// <summary>A aba visível: itens e ícones.</summary>
+    public Fence Tab { get; private set; }
+    public nint Hwnd { get; }
+    public IReadOnlyList<string> ShownKeys => items.Select(i => i.Key).ToList();
+
+    readonly FenceManager manager;
+    readonly Card root = new() { AllowDrop = true };
+    readonly FontIcon badge = new() { FontSize = 28, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+    const int MiniSide = 64;
+    long lastPress;
+    POINT lastPressAt;
+    readonly Grid header = new() { Background = new SolidColorBrush(default) };
+    readonly TextBlock title = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new(32, 0, 32, 0) };
+    readonly StackPanel tabs = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left, Margin = new(6, 4, 34, 0), Spacing = 2 };
+    readonly Button lens = new() { Content = new FontIcon { Glyph = "\uE721", FontSize = 12 }, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 6, 0), Padding = new(6), Background = new SolidColorBrush(default), BorderThickness = new(0), Opacity = 0 };
+    readonly TextBox search = new() { PlaceholderText = "Filtrar...", Margin = new(8, 0, 8, 6), Visibility = Visibility.Collapsed };
+    readonly GridView grid = new() { SelectionMode = ListViewSelectionMode.Extended, Padding = new(6, 0, 6, 6) };
+
+    IReadOnlyList<DesktopItem> items = [];
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IconPixels, WriteableBitmap> bitmaps = [];
+    string shown = "";
+    double rasterization;
+    bool hovered, selected, dragSource;
+    int edges, height;
+    POINT dragFrom;
+    Box dragStart;
+    List<(FenceWindow Fence, Box Start)>? dragging;
+    EventHandler<object>? animation;
+
+    public FenceWindow(FenceManager manager, Fence data)
+    {
+        (this.manager, Data) = (manager, data);
+        Tab = manager.Members(data).FirstOrDefault(f => f.Id == data.ActiveTab) ?? data;
+
+        header.Children.Add(title);
+        header.Children.Add(tabs);
+        header.Children.Add(lens);
+        for (var i = 0; i < 3; i++) root.RowDefinitions.Add(new RowDefinition { Height = i < 2 ? GridLength.Auto : new GridLength(1, GridUnitType.Star) });
+        Grid.SetRow(search, 1);
+        Grid.SetRow(grid, 2);
+        root.Children.Add(header);
+        root.Children.Add(search);
+        root.Children.Add(grid);
+        Grid.SetRowSpan(badge, 3);
+        root.Children.Add(badge);
+
+        var container = new Style(typeof(GridViewItem));
+        container.Setters.Add(new Setter(FrameworkElement.MinWidthProperty, 0.0));
+        container.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, 0.0));
+        container.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(0)));
+        grid.ItemContainerStyle = container;
+        // Modelo + ContainerContentChanging: portais grandes só criam o que está na tela.
+        grid.ItemTemplate = (DataTemplate)XamlReader.Load("<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><StackPanel Spacing='4' Background='Transparent'/></DataTemplate>");
+        grid.ContainerContentChanging += OnContent;
+        Content = root;
+
+        ((OverlappedPresenter)AppWindow.Presenter).SetBorderAndTitleBar(false, false);
+        AppWindow.IsShownInSwitchers = false;
+        Hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        FenceHost.Prepare(Hwnd);
+        SystemBackdrop = new TransparentBackdrop();
+
+        header.RightTapped += (_, e) => { e.Handled = true; manager.ShowFenceMenu(this); };
+        lens.Click += (_, _) => { if (search.Visibility == Visibility.Visible) CloseSearch(); else OpenSearch(); };
+        search.TextChanged += (_, _) => Filter();
+        search.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Escape) CloseSearch(); };
+        root.PointerPressed += OnPressed;
+        root.PointerMoved += OnMoved;
+        root.PointerReleased += (_, e) => { root.ReleasePointerCapture(e.Pointer); EndDrag(); };
+        root.PointerCaptureLost += (_, _) => EndDrag();
+        root.PointerEntered += (_, _) => { if (!(IsButton && manager.Settings.IconClick)) Hover(true); };
+        root.PointerExited += (_, _) => { if (dragging is null && !dragSource) Hover(false); }; // o arraste de um item também dispara a saída
+        root.ActualThemeChanged += (_, _) => ApplyColors();
+        // Arrastar um ícone sobre o botão também o abre.
+        root.DragOver += (_, e) => { if (IsButton) Hover(true); OnDragOver(e, Tab); };
+        root.DragLeave += (_, _) => { if (IsButton) CloseIfOutside(); }; // passar de um ícone para outro também dispara
+        root.Drop += (_, e) => OnDrop(e, Tab);
+        // Outro monitor ou outra escala: refaz cabeçalho e ícones no tamanho certo.
+        root.Loaded += (_, _) =>
+        {
+            rasterization = root.XamlRoot.RasterizationScale;
+            root.XamlRoot.Changed += (x, _) =>
+            {
+                if (x.RasterizationScale == rasterization) return;
+                rasterization = x.RasterizationScale;
+                ApplyStyle();
+            };
+            // O estilo inicial usou o DPI do monitor onde a janela nasceu, não o de destino.
+            ApplyStyle();
+            Reposition();
+        };
+        grid.RightTapped += (_, e) => e.Handled = true;
+        Closed += (_, _) => StopAnimation();
+
+        height = TargetHeight();
+        ApplyStyle();
+        var box = Place();
+        DesktopShell.Anchor(Hwnd, box.X, box.Y, box.W, box.H);
+    }
+
+    double Scale => GetDpiForWindow(Hwnd) / 96.0;
+    // Na linha, o cabeçalho da cerca aberta cobre a faixa dos botões: passar por ele troca de cerca sem tocar nos itens.
+    bool InRow => IsButton && manager.Settings.IconRow;
+    bool IsButton => manager.IsButton(Data);
+    int HeaderHeight => (int)((InRow ? MiniSide + 24 : Math.Max(32, Data.FontSize + 18)) * Scale);
+    // Pelo modelo, não pela lista de janelas: o construtor roda antes de a janela entrar nela.
+    List<Fence> Hosts => manager.Settings.Fences.Where(f => f.TabOf is null && manager.IsButton(f)).ToList();
+    Box RowSlot(int index) => Layout.RowSlot(FenceManager.Areas()[0], index, (int)(MiniSide * Scale), (int)(4 * Scale));
+    // Botão e cerca aberta têm a mesma origem; origens diferentes fariam a cerca abrir e fechar sem parar.
+    Box Place()
+    {
+        var origin = InRow ? RowSlot(Hosts.IndexOf(Data)) : new Box(Data.X, Data.Y, 0, 0);
+        return manager.Visible(new(origin.X, origin.Y, TargetWidth(), TargetHeight()));
+    }
+    bool Mini => IsButton && !hovered && search.Visibility != Visibility.Visible;
+    int TargetWidth() => Mini ? (int)(MiniSide * Scale) : Data.Width;
+    int TargetHeight() => Mini ? (int)(MiniSide * Scale) : Data.RolledUp && !hovered ? HeaderHeight : FullHeight();
+    int FullHeight() => !manager.Settings.AutoSize ? Data.Height
+        : HeaderHeight + (int)((Layout.ContentHeight(items.Count, Data.Width / Scale, Tab.IconSize, Tab.Spacing, Tab.ListMode) + (search.Visibility == Visibility.Visible ? 40 : 0)) * Scale);
+
+    void ApplyMode()
+    {
+        var mini = Mini;
+        badge.Visibility = mini ? Visibility.Visible : Visibility.Collapsed;
+        header.Visibility = grid.Visibility = mini ? Visibility.Collapsed : Visibility.Visible;
+        badge.Glyph = Glyph(Data);
+        // Na linha os botões ficam por cima do alto da cerca: nome, abas e lupa descem para baixo deles.
+        title.VerticalAlignment = lens.VerticalAlignment = InRow ? VerticalAlignment.Bottom : VerticalAlignment.Center;
+        tabs.VerticalAlignment = InRow ? VerticalAlignment.Bottom : VerticalAlignment.Stretch;
+        title.Margin = new(32, 0, 32, InRow ? 2 : 0);
+        ToolTipService.SetToolTip(badge, Private(Data) && Data.MaskTitle ? null : Data.Title);
+    }
+
+    static string Glyph(Fence fence) => fence.Kind switch
+    {
+        "games" => "\uE7FC", "stores" => "\uE719", "utilities" => "\uE713", "web" => "\uE774",
+        "media" => "\uE714", "folders" => "\uE8B7", "files" => "\uE82D", _ => "\uE71D",
+    };
+    bool Private(Fence fence) => (manager.Settings.Privacy || fence.AlwaysPrivate) && fence.Reveal switch
+    {
+        "never" => true,
+        "desktop" => !(manager.DesktopActive || manager.Peeking), // no Peek a cerca está à mostra sobre outros programas
+        _ => !hovered,
+    };
+
+    bool AnyReveals(string reveal) => manager.Members(Data).Any(f => (manager.Settings.Privacy || f.AlwaysPrivate) && f.Reveal == reveal);
+
+    public void DesktopChanged()
+    {
+        if (!AnyReveals("desktop")) return;
+        BuildHeader();
+        LoadItems();
+    }
+
+    public Box Frame
+    {
+        get { GetWindowRect(Hwnd, out var r); return new(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top); }
+    }
+
+    public bool HeaderContains(POINT p)
+    {
+        var f = Frame;
+        return IsWindowVisible(Hwnd) && p.X >= f.X && p.X < f.Right && p.Y >= f.Y && p.Y < f.Y + HeaderHeight;
+    }
+
+    public bool Selected
+    {
+        get => selected;
+        set { selected = value; ApplyColors(); }
+    }
+
+    // ---------- aparência ----------
+
+    public void ApplyStyle()
+    {
+        title.FontFamily = new FontFamily(Data.Font);
+        title.FontSize = Data.FontSize;
+        header.Height = HeaderHeight / Scale;
+        root.CornerRadius = new CornerRadius(Data.Radius);
+        BuildHeader();
+        ApplyColors();
+        ApplyTitle();
+        LoadItems();
+        Reposition();
+    }
+
+    void BuildHeader()
+    {
+        var members = manager.Members(Data);
+        if (!members.Contains(Tab)) Tab = Data;
+        title.Text = Private(Tab) && Tab.MaskTitle ? "••••••" : Tab.Title;
+        title.Visibility = members.Count > 1 ? Visibility.Collapsed : Visibility.Visible;
+        tabs.Children.Clear();
+        if (members.Count < 2) return;
+        foreach (var fence in members)
+        {
+            var own = Parse(fence.Color);
+            var tab = new Border
+            {
+                Padding = new(10, 3, 10, 3), CornerRadius = new(4, 4, 0, 0),
+                Background = new SolidColorBrush(own is { } o
+                    ? Color.FromArgb((byte)(fence == Tab ? 220 : 90), o.R, o.G, o.B)
+                    : Color.FromArgb((byte)(fence == Tab ? 60 : 1), 128, 128, 128)),
+                BorderThickness = new(0, 0, 0, 2), AllowDrop = true,
+                BorderBrush = new SolidColorBrush(fence == Tab ? (Color)Application.Current.Resources["SystemAccentColor"] : default),
+                Child = new TextBlock { Text = Private(fence) && fence.MaskTitle ? "••••" : fence.Title, FontFamily = new FontFamily(Data.Font), FontSize = Data.FontSize - 1, MaxWidth = 140, TextTrimming = TextTrimming.CharacterEllipsis },
+            };
+            // Na aba ativa a cor própria é quase opaca: o texto acompanha a luminosidade dela.
+            if (own is { } chip && fence == Tab) ((TextBlock)tab.Child).Foreground = new SolidColorBrush(IsLight(chip) ? Color.FromArgb(255, 0, 0, 0) : Color.FromArgb(255, 255, 255, 255));
+            var target = fence;
+            // Soltar sobre uma aba entrega à cerca dela, mesmo sem estar visível.
+            tab.DragOver += (_, e) => { e.Handled = true; OnDragOver(e, target); };
+            tab.Drop += (_, e) => { e.Handled = true; OnDrop(e, target); };
+            // Clique troca de aba; arrastar para fora da janela separa.
+            tab.PointerPressed += (s, e) =>
+            {
+                if (!e.GetCurrentPoint(tab).Properties.IsLeftButtonPressed) return;
+                ((UIElement)s).CapturePointer(e.Pointer);
+                e.Handled = true;
+            };
+            tab.PointerReleased += (s, e) =>
+            {
+                if (e.GetCurrentPoint(tab).Properties.PointerUpdateKind != PointerUpdateKind.LeftButtonReleased) return;
+                ((UIElement)s).ReleasePointerCapture(e.Pointer);
+                e.Handled = true;
+                GetCursorPos(out var p);
+                var f = Frame;
+                if (p.X < f.X || p.X > f.Right || p.Y < f.Y || p.Y > f.Bottom)
+                {
+                    if (target != Data) manager.Detach(target, p.X - 40, p.Y - 10);
+                    return;
+                }
+                if (DoubleClicked()) { RollUpByClick(); return; }
+                Tab = target;
+                Data.ActiveTab = target.Id;
+                CloseSearch();
+                BuildHeader();
+                LoadItems();
+                manager.Save();
+            };
+            tab.RightTapped += (_, e) =>
+            {
+                e.Handled = true;
+                Tab = target;
+                BuildHeader();
+                LoadItems();
+                DispatcherQueue.TryEnqueue(() => manager.ShowFenceMenu(this));
+            };
+            tabs.Children.Add(tab);
+        }
+    }
+
+    static Color? Parse(string? hex) =>
+        hex is { Length: 7 } && uint.TryParse(hex.AsSpan(1), System.Globalization.NumberStyles.HexNumber, null, out var v)
+            ? Color.FromArgb(255, (byte)(v >> 16), (byte)(v >> 8), (byte)v) : null;
+
+    static bool IsLight(Color c) => c.R * 299 + c.G * 587 + c.B * 114 > 140_000;
+
+    void ApplyColors()
+    {
+        var custom = Parse(Data.Color);
+        // Com cor própria, o texto acompanha a luminosidade dela; sem cor, vale o tema da cerca.
+        var theme = custom is { } c ? (IsLight(c) ? ElementTheme.Light : ElementTheme.Dark)
+            : Data.Theme switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
+        root.RequestedTheme = theme;
+        var color = custom ?? ((theme == ElementTheme.Default ? root.ActualTheme : theme) == ElementTheme.Light ? Color.FromArgb(255, 243, 243, 243) : Color.FromArgb(255, 32, 32, 32));
+        color.A = (byte)(Math.Clamp(Data.Opacity, 0.05, 1) * 255); // nunca 0: não receberia cliques
+        root.Background = new SolidColorBrush(color);
+        if (Parse(Data.TitleColor) is { } t) title.Foreground = new SolidColorBrush(t);
+        else title.ClearValue(TextBlock.ForegroundProperty);
+        var accent = (Color)Application.Current.Resources["SystemAccentColor"];
+        root.BorderThickness = new Thickness(selected ? 2 : 1);
+        root.BorderBrush = new SolidColorBrush(selected ? accent : Color.FromArgb(40, 128, 128, 128));
+    }
+
+    void ApplyTitle()
+    {
+        var show = Data.TitleMode switch { "hidden" => false, "hover" => hovered, _ => true };
+        title.Opacity = tabs.Opacity = show ? 1 : 0;
+        lens.Opacity = hovered || search.Visibility == Visibility.Visible ? 1 : 0;
+    }
+
+    void Hover(bool value)
+    {
+        if (hovered == value) return;
+        hovered = value;
+        ApplyTitle();
+        if (IsButton)
+        {
+            // Fora do evento do ponteiro: redimensionar dentro dele derrubava o XAML.
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                Reposition();
+                if (hovered) manager.LowerOthers(this); // as cercas nunca sobem: as outras descem
+            });
+        }
+        else if (Data.RolledUp && search.Visibility != Visibility.Visible) SetHeight(TargetHeight(), animate: true);
+        if (AnyReveals("hover")) { BuildHeader(); LoadItems(); }
+    }
+
+    /// <summary>Fecha o que ficou aberto longe do mouse. A cerca de onde sai o arraste fica aberta até soltar.</summary>
+    public void CloseIfOutside()
+    {
+        if (dragSource || !hovered) return;
+        GetCursorPos(out var p);
+        var f = Frame;
+        if (p.X < f.X || p.X >= f.Right || p.Y < f.Y || p.Y >= f.Bottom) Hover(false);
+    }
+
+    bool DoubleClicked()
+    {
+        GetCursorPos(out var p);
+        var now = Environment.TickCount64;
+        var twice = now - lastPress <= GetDoubleClickTime() && Math.Abs(p.X - lastPressAt.X) + Math.Abs(p.Y - lastPressAt.Y) <= 8;
+        (lastPress, lastPressAt) = (twice ? 0 : now, p);
+        return twice;
+    }
+
+    void RollUpByClick()
+    {
+        if (!manager.Settings.DoubleClickRollUp || IsButton) return;
+        ToggleRollUp();
+        manager.Save();
+    }
+
+    public void ToggleRollUp()
+    {
+        Data.RolledUp = !Data.RolledUp;
+        hovered = false;
+        SetHeight(TargetHeight(), animate: true);
+    }
+
+    void StopAnimation()
+    {
+        if (animation is null) return;
+        CompositionTarget.Rendering -= animation;
+        animation = null;
+    }
+
+    // O evento Rendering só fica ligado durante a animação: nada roda em repouso.
+    void SetHeight(int target, bool animate)
+    {
+        StopAnimation();
+        var from = height;
+        height = target;
+        if (!animate || from == target)
+        {
+            SetWindowPos(Hwnd, 0, 0, 0, Frame.W, target, 0x16); // NOMOVE | NOZORDER | NOACTIVATE
+            return;
+        }
+        var start = Environment.TickCount64;
+        animation = (_, _) =>
+        {
+            var t = Math.Min(1, (Environment.TickCount64 - start) / 140.0);
+            SetWindowPos(Hwnd, 0, 0, 0, Frame.W, from + (int)((target - from) * (1 - (1 - t) * (1 - t))), 0x16);
+            if (t >= 1) StopAnimation();
+        };
+        CompositionTarget.Rendering += animation;
+    }
+
+    // ---------- busca ----------
+
+    // A cerca não recebe teclado; durante a busca ela pode ser ativada.
+    void OpenSearch()
+    {
+        SetWindowLongPtr(Hwnd, GWL_EXSTYLE, GetWindowLongPtr(Hwnd, GWL_EXSTYLE) & ~WS_EX_NOACTIVATE);
+        search.Visibility = Visibility.Visible;
+        SetForegroundWindow(Hwnd);
+        DispatcherQueue.TryEnqueue(() => search.Focus(FocusState.Programmatic));
+        if (manager.Settings.AutoSize) Reposition();
+    }
+
+    void CloseSearch()
+    {
+        if (search.Visibility != Visibility.Visible) return;
+        search.Visibility = Visibility.Collapsed;
+        search.Text = "";
+        Filter(); // o TextChanged não dispara com o campo já recolhido
+        SetWindowLongPtr(Hwnd, GWL_EXSTYLE, GetWindowLongPtr(Hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
+        ApplyTitle();
+        if (manager.Settings.AutoSize || IsButton) Reposition();
+    }
+
+    void Filter() => grid.ItemsSource = search.Text.Length == 0
+        ? items
+        : items.Where(i => i.Name.Contains(search.Text, StringComparison.CurrentCultureIgnoreCase)).ToList();
+
+    // ---------- itens ----------
+
+    public void LoadItems()
+    {
+        var list = manager.ItemsOf(Tab);
+        var state = $"{Tab.Id}|{Tab.IconSize}|{Tab.Spacing}|{Tab.HideOverlays}|{Private(Tab) && Tab.MaskNames}{Private(Tab) && Tab.MaskIcons}|{Scale}|{(Tab.ListMode ? Data.Width : 0)}|" + string.Join('|', list.Select(i => i.Key + i.Name));
+        if (state == shown) return;
+        shown = state;
+        items = list;
+        grid.ItemsSource = null; // força recriar quando só o estilo mudou
+        Filter();
+        if (manager.Settings.AutoSize && dragging is null) Reposition();
+    }
+
+    void OnContent(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.ItemContainer.ContentTemplateRoot is not StackPanel panel) return;
+        args.Handled = true;
+        if (args.InRecycleQueue)
+        {
+            panel.Children.Clear();
+            return;
+        }
+        var item = (DesktopItem)args.Item;
+        if (panel.Children.Count == 0 && panel.Tag is null) Hook(panel);
+        panel.Tag = item.Key;
+        panel.Children.Clear();
+
+        var list = Tab.ListMode;
+        var size = list ? 20 : Tab.IconSize;
+        var hideName = Private(Tab) && Tab.MaskNames;
+        panel.Orientation = list ? Orientation.Horizontal : Orientation.Vertical;
+        panel.Spacing = list ? 8 : 4;
+        panel.Width = list ? Math.Max(120, Data.Width / Scale - 36) : size + 34; // lista: um item por linha
+        panel.Height = list ? 28 : size + 40;
+        panel.Margin = new Thickness(list ? 1 : Tab.Spacing / 2.0);
+        var image = new Image { Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center };
+        panel.Children.Add(image);
+        panel.Children.Add(hideName
+            ? new Border { Height = 8, Width = list ? 90 : size, CornerRadius = new(4), Background = new SolidColorBrush(Color.FromArgb(70, 128, 128, 128)) }
+            : new TextBlock { Text = item.Name, FontSize = 12, Width = list ? panel.Width - size - 12 : double.NaN, MaxLines = list ? 1 : 2, TextWrapping = list ? TextWrapping.NoWrap : TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, TextAlignment = list ? TextAlignment.Left : TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
+        ToolTipService.SetToolTip(panel, hideName ? null : item.Name);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(panel, hideName ? "Item oculto" : item.Name);
+        _ = LoadIcon(panel, image, item.Key, (int)(size * Scale));
+    }
+
+    void Hook(StackPanel panel)
+    {
+        panel.Tag = "";
+        string Key() => (string)panel.Tag;
+        panel.DoubleTapped += (_, _) => { if (!Tab.SingleClick) manager.Open(Key(), Hwnd); };
+        panel.Tapped += (_, _) => { if (Tab.SingleClick) manager.Open(Key(), Hwnd); };
+        panel.RightTapped += (_, e) =>
+        {
+            e.Handled = true;
+            var keys = SelectedKeys(Key());
+            var fence = Tab;
+            DispatcherQueue.TryEnqueue(() => manager.ShowItemMenu(keys, fence));
+        };
+        // Arraste do próprio XAML: o do Shell (SHDoDragDrop) não recebe o mouse numa janela WinUI e nunca terminava.
+        panel.CanDrag = true;
+        panel.DragStarting += (sender, e) =>
+        {
+            var keys = SelectedKeys(Key());
+            (manager.Dragging, dragSource) = (keys, true);
+            e.Data.RequestedOperation = DataPackageOperation.Copy | DataPackageOperation.Link; // nunca tira o arquivo do desktop
+            e.Data.SetDataProvider(StandardDataFormats.StorageItems, request => _ = Provide(request, keys)); // só lê os arquivos se alguém de fora pedir
+        };
+        panel.DropCompleted += (_, _) => DispatcherQueue.TryEnqueue(() => // depois do Drop, que também é adiado
+        {
+            (manager.Dragging, dragSource) = (null, false);
+            manager.CloseOutside();
+        });
+    }
+
+    static async Task Provide(DataProviderRequest request, IReadOnlyList<string> keys)
+    {
+        var deferral = request.GetDeferral();
+        var found = new List<Windows.Storage.IStorageItem>();
+        foreach (var key in keys)
+            try
+            {
+                if (Directory.Exists(key)) found.Add(await Windows.Storage.StorageFolder.GetFolderFromPathAsync(key));
+                else if (File.Exists(key)) found.Add(await Windows.Storage.StorageFile.GetFileFromPathAsync(key));
+            }
+            catch (Exception e) when (e is COMException or IOException or UnauthorizedAccessException or ArgumentException) { }
+        request.SetData(found);
+        deferral.Complete();
+    }
+
+    async Task LoadIcon(StackPanel panel, Image image, string key, int pixels)
+    {
+        var masked = Private(Tab) && Tab.MaskIcons;
+        if (await IconLoader.Get(key, pixels, !Tab.HideOverlays) is not { } icon || (string)panel.Tag != key) return;
+        if (masked) icon = IconLoader.Blur(icon);
+        if (!bitmaps.TryGetValue(icon, out var bitmap))
+        {
+            bitmap = new WriteableBitmap(icon.Width, icon.Height);
+            using (var stream = bitmap.PixelBuffer.AsStream()) stream.Write(icon.Pixels);
+            bitmaps.Add(icon, bitmap);
+        }
+        image.Source = bitmap;
+    }
+
+    /// <summary>A seleção, se o item clicado faz parte dela; senão só ele.</summary>
+    List<string> SelectedKeys(string clicked)
+    {
+        var keys = grid.SelectedItems.OfType<DesktopItem>().Select(i => i.Key).ToList();
+        return keys.Contains(clicked) ? keys : [clicked];
+    }
+
+    // ---------- arrastar e soltar ----------
+
+    void OnDragOver(DragEventArgs e, Fence target)
+    {
+        if (manager.Dragging is null && !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        // Sempre "copiar": quem move (quando for o caso) é o próprio Shell, nunca o programa de origem.
+        e.AcceptedOperation = DataPackageOperation.Copy;
+        // Quando o Shell vai mover ou copiar de verdade, não mostrar o sinal de cópia.
+        e.DragUIOverride.IsGlyphVisible = false;
+        e.DragUIOverride.Caption = target.Folder is { } folder
+            ? $"Mover/copiar para a pasta {Path.GetFileName(folder.TrimEnd('\\'))}"
+            : manager.Dragging?.All(manager.Items.ContainsKey) == true ? $"Para {target.Title}" : $"Para a Área de Trabalho ({target.Title})";
+    }
+
+    async void OnDrop(DragEventArgs e, Fence target)
+    {
+        if (manager.Dragging is { } keys)
+        {
+            var before = target == Tab && target.Folder is null ? ItemAfter(e, keys) : null; // a posição do mouse só vale dentro do evento
+            DispatcherQueue.TryEnqueue(() => manager.Drop(keys, target, learn: true, before));
+            return;
+        }
+        if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        var deferral = e.GetDeferral();
+        try
+        {
+            var paths = (await e.DataView.GetStorageItemsAsync()).Select(i => i.Path).Where(p => p.Length > 0).ToList();
+            if (paths.Count > 0) manager.Drop(paths, target);
+        }
+        catch (Exception ex) when (ex is COMException or IOException or UnauthorizedAccessException) { }
+        finally { deferral.Complete(); }
+    }
+
+    /// <summary>O item antes do qual os arrastados entram; nulo = no fim.</summary>
+    string? ItemAfter(DragEventArgs e, IReadOnlyList<string> moving)
+    {
+        var at = e.GetPosition(grid);
+        var shownItems = (IReadOnlyList<DesktopItem>)grid.ItemsSource;
+        var found = false;
+        for (var i = 0; i < shownItems.Count; i++)
+        {
+            if (!found && grid.ContainerFromIndex(i) is FrameworkElement box)
+            {
+                var origin = box.TransformToVisual(grid).TransformPoint(default);
+                var bottom = origin.Y + box.ActualHeight;
+                found = Tab.ListMode ? at.Y < origin.Y + box.ActualHeight / 2
+                    : at.Y < origin.Y || (at.Y < bottom && at.X < origin.X + box.ActualWidth / 2);
+            }
+            // Soltar em cima do próprio item arrastado: vale o primeiro que vem depois.
+            if (found && !moving.Contains(shownItems[i].Key)) return shownItems[i].Key;
+        }
+        return null;
+    }
+
+    // ---------- mover e redimensionar ----------
+
+    int HitEdges(Windows.Foundation.Point p)
+    {
+        if (Data.RolledUp || IsButton) return 0;
+        const int grip = 6;
+        var hit = (p.X < grip ? 1 : 0) | (p.Y < grip ? 2 : 0) | (p.X > root.ActualWidth - grip ? 4 : 0) | (p.Y > root.ActualHeight - grip ? 8 : 0);
+        return manager.Settings.AutoSize ? hit & 5 : hit; // no ajuste automático só a largura é manual
+    }
+
+    void OnPressed(object sender, PointerRoutedEventArgs e)
+    {
+        var point = e.GetCurrentPoint(root);
+        if (!point.Properties.IsLeftButtonPressed) return;
+        if (Mini) { Hover(true); e.Handled = true; return; } // só acontece no modo de abrir com clique
+        edges = HitEdges(point.Position);
+        if (edges == 0 && point.Position.Y > header.ActualHeight) return;
+        if (edges == 0 && DoubleClicked()) { RollUpByClick(); e.Handled = true; return; }
+        GetCursorPos(out dragFrom);
+        dragStart = Frame;
+        var group = edges == 0 && selected ? manager.SelectedFences : [this];
+        dragging = group.Select(f => (f, f.Frame)).ToList();
+        root.CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    void OnMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (dragging is null)
+        {
+            if (InRow && hovered && search.Visibility != Visibility.Visible && OverOtherButton()) { Hover(false); return; }
+            var at = HitEdges(e.GetCurrentPoint(root).Position);
+            root.Cursor(at switch
+            {
+                1 or 4 => InputSystemCursorShape.SizeWestEast,
+                2 or 8 => InputSystemCursorShape.SizeNorthSouth,
+                3 or 12 => InputSystemCursorShape.SizeNorthwestSoutheast,
+                6 or 9 => InputSystemCursorShape.SizeNortheastSouthwest,
+                _ => InputSystemCursorShape.Arrow,
+            });
+            return;
+        }
+        GetCursorPos(out var now);
+        int dx = now.X - dragFrom.X, dy = now.Y - dragFrom.Y;
+        var others = manager.Boxes(dragging.Select(d => d.Fence).ToList());
+        var areas = FenceManager.Areas();
+        if (edges != 0)
+        {
+            var box = Layout.SnapResize(dragStart, dx, dy, edges, (int)(160 * Scale), HeaderHeight + 40, others, areas);
+            SetWindowPos(Hwnd, 0, box.X, box.Y, box.W, box.H, 0x14); // NOZORDER | NOACTIVATE
+            height = box.H;
+            return;
+        }
+        if (dx == 0 && dy == 0) return;
+        var moved = Layout.SnapMove(dragStart with { X = dragStart.X + dx, Y = dragStart.Y + dy }, others, areas);
+        var batch = BeginDeferWindowPos(dragging.Count);
+        foreach (var (fence, start) in dragging)
+            batch = DeferWindowPos(batch, fence.Hwnd, 0, start.X + moved.X - dragStart.X, start.Y + moved.Y - dragStart.Y, 0, 0, 0x15);
+        EndDeferWindowPos(batch);
+    }
+
+    bool OverOtherButton()
+    {
+        GetCursorPos(out var p);
+        // Abas e a lupa moram no cabeçalho: ali passar o mouse não pode trocar de cerca.
+        if (manager.Members(Data).Count > 1 || p.X >= Frame.Right - (int)(40 * Scale)) return false;
+        var first = RowSlot(0);
+        if (p.Y < first.Y || p.Y >= first.Bottom || p.X < first.X) return false;
+        var index = (p.X - first.X) / (RowSlot(1).X - first.X);
+        var hosts = Hosts;
+        return index < hosts.Count && index != hosts.IndexOf(Data);
+    }
+
+    void EndDrag()
+    {
+        if (dragging is not { } group) return;
+        dragging = null;
+        GetCursorPos(out var p);
+        // Clique sem arrasto não grava: a posição na tela pode estar ajustada à borda.
+        if (p.X == dragFrom.X && p.Y == dragFrom.Y) return;
+        // Soltar o título sobre o título de outra cerca junta as duas em abas.
+        var moved = Math.Abs(p.X - dragFrom.X) + Math.Abs(p.Y - dragFrom.Y) > 8;
+        if (edges == 0 && moved && group.Count == 1 && manager.HeaderAt(p, this) is { } host)
+        {
+            manager.Join(Data, host.Data);
+            return;
+        }
+        foreach (var (fence, start) in group)
+        {
+            var box = fence.Frame;
+            // shortcut: a linha não se arrasta; guardar a posição dela só quando o usuário pedir.
+            if (InRow) continue;
+            // Aberta a partir do botão, a janela pode ter sido empurrada para caber: vale só o deslocamento.
+            if (IsButton) { fence.Data.X += box.X - start.X; fence.Data.Y += box.Y - start.Y; continue; }
+            (fence.Data.X, fence.Data.Y, fence.Data.Width) = (box.X, box.Y, box.W);
+            if (!fence.Data.RolledUp && !manager.Settings.AutoSize) fence.Data.Height = box.H;
+        }
+        manager.Moved();
+        if (edges != 0) { LoadItems(); Reposition(); } // a largura muda as linhas
+    }
+
+    /// <summary>Traz a cerca para dentro da tela sem gravar a posição.</summary>
+    public void Reposition()
+    {
+        StopAnimation();
+        ApplyMode();
+        header.Height = HeaderHeight / Scale;
+        var box = Place();
+        SetWindowPos(Hwnd, 0, box.X, box.Y, box.W, box.H, 0x14); // NOZORDER | NOACTIVATE
+        height = box.H;
+    }
+
+    [DllImport("user32")] static extern uint GetDoubleClickTime();
+    [DllImport("user32")] static extern uint GetDpiForWindow(nint hwnd);
+    [DllImport("user32")] static extern bool GetWindowRect(nint hwnd, out WindowRect r);
+    [StructLayout(LayoutKind.Sequential)] struct WindowRect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32")] static extern nint BeginDeferWindowPos(int count);
+    [DllImport("user32")] static extern nint DeferWindowPos(nint batch, nint hwnd, nint after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32")] static extern bool EndDeferWindowPos(nint batch);
+}

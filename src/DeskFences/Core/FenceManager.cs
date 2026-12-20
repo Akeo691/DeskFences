@@ -1,0 +1,528 @@
+﻿using System.Runtime.InteropServices;
+using DeskFences.Config;
+using DeskFences.Controls;
+using DeskFences.Interop;
+using DeskFences.Models;
+using DeskFences.Services;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
+using static DeskFences.Interop.Native;
+using Layout = DeskFences.Core.Layout;
+
+namespace DeskFences.Core;
+
+/// <summary>Dono do modelo e das janelas: todo item do desktop aparece em exatamente uma cerca virtual.</summary>
+sealed class FenceManager : IDisposable
+{
+    public Settings Settings { get; } = SettingsStore.Load();
+    public List<Rule> RuleList { get; } = SettingsStore.LoadRules();
+    public Categories Categories { get; } = SettingsStore.LoadCategories();
+
+    readonly List<FenceWindow> windows = [];
+    readonly List<FileSystemWatcher> watchers = [];
+    readonly Dictionary<string, FileSystemWatcher> portalWatchers = new(StringComparer.OrdinalIgnoreCase);
+    readonly DispatcherQueue ui = DispatcherQueue.GetForCurrentThread();
+    readonly DispatcherQueueTimer debounce;
+    readonly Lasso lasso;
+    readonly Dictionary<string, Fence> pending = new(StringComparer.OrdinalIgnoreCase);
+    nint menuOwner;
+    bool hidden, frozen, deferred;
+
+    public Dictionary<string, DesktopItem> Items { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
+    public IReadOnlyList<string>? Dragging { get; set; }
+    public bool Peeking { get; private set; }
+    public bool DesktopActive { get; private set; }
+    public List<FenceWindow> SelectedFences => windows.Where(w => w.Selected).ToList();
+    public Action ShowPalette { get; set; } = () => { };
+
+    public FenceManager()
+    {
+        debounce = ui.CreateTimer();
+        debounce.Interval = TimeSpan.FromMilliseconds(400);
+        debounce.IsRepeating = false;
+        debounce.Tick += (_, _) => Refresh();
+
+        lasso = new Lasso(
+            box => { foreach (var w in windows) w.Selected = w.Frame.Intersects(box); },
+            (box, dragged) => { foreach (var w in windows) w.Selected = dragged && w.Frame.Intersects(box); })
+        {
+            DoubleClick = () => { if (Settings.QuickHide) ToggleHidden(); },
+            MiddleClick = () => { if (Settings.MiddleClickPalette) ShowPalette(); },
+            DesktopFocused = focused =>
+            {
+                if (focused && deferred) { deferred = false; Refresh(); }
+                if (DesktopActive == focused) return;
+                DesktopActive = focused;
+                foreach (var w in windows) w.DesktopChanged();
+            },
+        };
+
+        foreach (var folder in DesktopItems.Folders.Where(Directory.Exists))
+            watchers.Add(Watch(folder, rename: true));
+    }
+
+    FileSystemWatcher Watch(string folder, bool rename)
+    {
+        var watcher = new FileSystemWatcher(folder) { NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName };
+        watcher.Created += (_, _) => Changed();
+        watcher.Deleted += (_, _) => Changed();
+        watcher.Renamed += (_, e) => ui.TryEnqueue(() => { if (rename) Renamed(e.OldFullPath, e.FullPath); Changed(); });
+        watcher.Error += (_, _) => Changed(); // buffer estourado: a releitura completa cobre
+        watcher.EnableRaisingEvents = true;
+        return watcher;
+    }
+
+    public void Start(nint owner)
+    {
+        menuOwner = owner;
+        var firstRun = Settings.Fences.Count(f => f.Folder is null) == 0;
+        if (firstRun) Settings.Fences.AddRange(Layout.Defaults(Areas()[0]));
+        if (Settings.Resolution.Length == 0) Settings.Resolution = Resolution();
+        frozen = Settings.Resolution != Resolution() && !SettingsStore.HasLayout(Resolution());
+        Read();
+        if (firstRun && Settings.SmartOrganize) SmartCategorizer.Apply(Settings, Plan(), Categories, Areas()[0]);
+        Rebuild();
+        Save();
+    }
+
+    void Changed() => ui.TryEnqueue(() => { debounce.Stop(); debounce.Start(); });
+
+    bool Read()
+    {
+        var items = DesktopItems.Enumerate();
+        if (items.Count == 0) return false;
+        Items = items.ToDictionary(i => i.Key, StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, fence) in pending.Where(p => Items.ContainsKey(p.Key)).ToList())
+        {
+            Layout.Move(Settings, [key], fence);
+            pending.Remove(key);
+        }
+        Layout.Assign(Settings, items, RuleList,
+            item => SmartCategorizer.Learned(Settings, Categories, item.Key),
+            item => Settings.SmartOrganize && SmartCategorizer.Classify(item, Categories) is { } kind ? SmartCategorizer.Find(Settings.Fences, kind, Categories) : null);
+        return true;
+    }
+
+    public void Refresh()
+    {
+        // Com um jogo em tela cheia, adia tudo até a Área de Trabalho voltar ao foco.
+        if (SHQueryUserNotificationState(out var state) == 0 && state is 3 or 4) { deferred = true; return; }
+        if (!Read()) return;
+        foreach (var w in windows) w.LoadItems();
+        IconLoader.Keep(Items.Keys.Concat(windows.SelectMany(w => w.ShownKeys)));
+        Save();
+    }
+
+    public IReadOnlyList<DesktopItem> ItemsOf(Fence fence) =>
+        fence.Folder is { } folder
+            ? PathGuard.IsProtected(folder) ? [] : DesktopItems.List(folder) // portal salvo antes da guarda
+            : fence.Items.Select(k => Items.GetValueOrDefault(k)).OfType<DesktopItem>().ToList();
+
+    public List<SmartCategorizer.Move> Plan() => SmartCategorizer.Plan(Settings, Items.Values.ToList(), RuleList, Categories);
+
+    /// <summary>Aplica a prévia que o usuário viu.</summary>
+    public void Organize(IReadOnlyList<SmartCategorizer.Move> moves)
+    {
+        // A prévia não é modal: só vale o que ainda valeria agora (o usuário pode ter arrastado nesse meio tempo).
+        var now = Plan().Select(m => (m.Item.Key, m.Category.Kind)).ToHashSet();
+        SmartCategorizer.Apply(Settings, moves.Where(m => now.Contains((m.Item.Key, m.Category.Kind))).ToList(), Categories, Areas()[0]);
+        Rebuild();
+        Save();
+    }
+
+    void Renamed(string from, string to)
+    {
+        if (Categories.Learned.Remove(Path.GetFileName(from), out var learned))
+        {
+            Categories.Learned[Path.GetFileName(to)] = learned;
+            SettingsStore.SaveCategories(Categories);
+        }
+        if (Settings.Opens.Remove(from, out var opens)) Settings.Opens[to] = opens;
+        foreach (var fence in Settings.Fences)
+        {
+            var i = fence.Items.FindIndex(k => k.Equals(from, StringComparison.OrdinalIgnoreCase));
+            if (i >= 0) fence.Items[i] = to;
+        }
+    }
+
+    public void Save()
+    {
+        SettingsStore.Save(Settings);
+        if (!frozen && Settings.Resolution.Length > 0) SettingsStore.SaveLayout(Settings.Resolution, Snapshot());
+    }
+
+    // ---------- janelas e abas ----------
+
+    public IReadOnlyList<Fence> Members(Fence host) =>
+        [host, .. Settings.Fences.Where(f => f.TabOf == host.Id && f != host)];
+
+    /// <summary>Recria as janelas a partir do modelo (início, abas e reinício do Explorer).</summary>
+    public void Rebuild()
+    {
+        foreach (var w in windows)
+            try { w.Close(); }
+            catch (COMException) { } // já destruída junto com o Progman antigo
+        windows.Clear();
+        foreach (var fence in Settings.Fences)
+            if (fence.TabOf is not null && !Settings.Fences.Any(f => f.Id == fence.TabOf && f.TabOf is null && f != fence))
+                fence.TabOf = null; // hospedeira sumiu: volta a ser independente
+        foreach (var fence in Settings.Fences.Where(f => f.TabOf is null)) windows.Add(new FenceWindow(this, fence));
+        if (hidden) SetHidden(true);
+        SyncWatchers();
+    }
+
+    void SyncWatchers()
+    {
+        var wanted = Settings.Fences.Select(f => f.Folder).OfType<string>().Where(f => Directory.Exists(f) && !PathGuard.IsProtected(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var gone in portalWatchers.Keys.Where(k => !wanted.Contains(k)).ToList())
+        {
+            portalWatchers[gone].Dispose();
+            portalWatchers.Remove(gone);
+        }
+        foreach (var folder in wanted.Where(f => !portalWatchers.ContainsKey(f)))
+            portalWatchers[folder] = Watch(folder, rename: false);
+    }
+
+    public static IReadOnlyList<Box> Areas()
+    {
+        var all = DisplayArea.FindAll();
+        var areas = new List<Box>();
+        // foreach nesta coleção lança InvalidCast no Windows App SDK; usar índice.
+        for (var i = 0; i < all.Count; i++)
+        {
+            var area = all[i];
+            var r = area.WorkArea; // já vem em coordenadas da tela
+            var box = new Box(r.X, r.Y, r.Width, r.Height);
+            if (area.IsPrimary) areas.Insert(0, box);
+            else areas.Add(box);
+        }
+        return areas;
+    }
+
+    /// <summary>Se a cerca passa das telas atuais, traz para dentro (sem gravar).</summary>
+    public Box Visible(Box box) => Layout.Clamp(box, Areas());
+
+    public IReadOnlyList<Box> Boxes(IReadOnlyCollection<FenceWindow> except) =>
+        windows.Where(w => !except.Contains(w)).Select(w => w.Frame).ToList();
+
+    Fence Create(string title, string? folder)
+    {
+        var area = Areas()[0];
+        var offset = windows.Count % 8 * 30;
+        var fence = new Fence { Title = title, Folder = folder, X = area.X + 120 + offset, Y = area.Y + 120 + offset };
+        fence.CopyStyle(Settings.Defaults);
+        Settings.Fences.Add(fence);
+        windows.Add(new FenceWindow(this, fence));
+        SyncWatchers();
+        Save();
+        return fence;
+    }
+
+    public void NewFence() => Create("Nova cerca", null);
+
+    // Fora do evento XAML que chamou: o diálogo tem o próprio laço de mensagens.
+    public void NewPortal() => ui.TryEnqueue(() =>
+    {
+        var owner = Dialogs.Show("Novo portal de pasta", new Microsoft.UI.Xaml.Controls.TextBlock { Text = "Escolha a pasta que o portal vai mostrar.", Margin = new(20) }, 520, 420);
+        try
+        {
+            if (FolderDialog.Pick(WinRT.Interop.WindowNative.GetWindowHandle(owner)) is not { Length: > 0 } folder) return;
+            if (PathGuard.IsProtected(folder))
+                Dialogs.Show("Pasta protegida", new Microsoft.UI.Xaml.Controls.TextBlock
+                {
+                    Text = "Esta é uma pasta do sistema (Windows, Arquivos de Programas, ProgramData, a raiz de um disco ou um compartilhamento administrativo como C$). Por segurança, ela não pode virar portal.",
+                    TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap, Margin = new(20),
+                }, 480, 220);
+            else Create(Path.GetFileName(folder.TrimEnd('\\')) is { Length: > 0 } name ? name : folder, folder);
+        }
+        catch (COMException) { } // pasta sem caminho no disco
+        finally { owner.Close(); }
+    });
+
+    public void Delete(Fence fence)
+    {
+        if (fence.Folder is null && Settings.Fences.Count(f => f.Folder is null) == 1) return; // os itens precisam de um lugar
+        var tabs = Members(fence).Skip(1).ToList();
+        if (tabs.Count > 0) // a primeira aba assume a janela
+        {
+            var host = tabs[0];
+            (host.TabOf, host.X, host.Y, host.Width, host.Height) = (null, fence.X, fence.Y, fence.Width, fence.Height);
+            foreach (var other in tabs.Skip(1)) other.TabOf = host.Id;
+        }
+        Settings.Fences.Remove(fence);
+        Settings.Fences.FirstOrDefault(f => f.Folder is null)?.Items.AddRange(fence.Items);
+        Rebuild();
+        Save();
+    }
+
+    public void Join(Fence source, Fence host)
+    {
+        if (source == host) return;
+        foreach (var member in Members(source)) member.TabOf = host.Id;
+        host.ActiveTab = source.Id;
+        ui.TryEnqueue(() => { Rebuild(); Save(); });
+    }
+
+    public void Detach(Fence tab, int x, int y)
+    {
+        var host = Settings.Fences.FirstOrDefault(f => f.Id == tab.TabOf);
+        if (host is null) return;
+        (tab.TabOf, tab.X, tab.Y, tab.Width, tab.Height) = (null, x, y, host.Width, host.Height);
+        host.ActiveTab = null;
+        ui.TryEnqueue(() => { Rebuild(); Save(); });
+    }
+
+    /// <summary>Janela cujo cabeçalho está sob o ponto, para juntar em abas.</summary>
+    public FenceWindow? HeaderAt(POINT p, FenceWindow except) =>
+        windows.FirstOrDefault(w => w != except && w.HeaderContains(p));
+
+    public void ShowFenceMenu(FenceWindow window)
+    {
+        var fence = window.Tab;
+        var others = windows.Where(w => w != window).Select(w => w.Data).ToList();
+        var entries = new List<(string?, bool)>
+        {
+            ("Renomear", false), ("Recolher", window.Data.RolledUp), ("Privacidade sempre nesta cerca", fence.AlwaysPrivate), ("Propriedades...", false), (null, false),
+            ("Nova cerca", false), ("Novo portal de pasta...", false), ("Excluir", false),
+            (fence == window.Data ? null : "Separar esta aba", false), ("Mostrar como botão", IsButton(window.Data)), (Settings.IconMode ? "Manter botões juntos" : null, Settings.IconRow), (fence.Folder is null ? "Ordenar por..." : null, false), (null, false),
+        };
+        var first = entries.Count;
+        entries.AddRange(others.Select(o => ((string?)$"Juntar como aba em \"{o.Title}\"", false)));
+        var chosen = PopupMenu.Show(menuOwner, entries.ToArray());
+        if (chosen == 0) Dialogs.Ask("Nome da cerca", fence.Title, text => { fence.Title = text; window.ApplyStyle(); Save(); });
+        else if (chosen == 1) { window.ToggleRollUp(); Save(); }
+        else if (chosen == 2) { fence.AlwaysPrivate = !fence.AlwaysPrivate; Restyle(); Save(); }
+        else if (chosen == 3) Properties(fence);
+        else if (chosen == 5) NewFence();
+        else if (chosen == 6) NewPortal();
+        else if (chosen == 7) Delete(fence);
+        else if (chosen == 8) Detach(fence, window.Data.X + 40, window.Data.Y + 40);
+        else if (chosen == 9) SetButton(window.Data, !IsButton(window.Data));
+        else if (chosen == 10) SetIconRow(!Settings.IconRow);
+        else if (chosen == 11) Sort(fence);
+        else if (chosen >= first) Join(window.Data, others[chosen - first]);
+    }
+
+    public void CloseOutside()
+    {
+        foreach (var w in windows) w.CloseIfOutside();
+    }
+
+    static readonly (string? Text, bool Checked)[] SortModes =
+        [("Nome (A a Z)", false), ("Nome (Z a A)", false), ("Mais recentes primeiro", false), ("Mais antigos primeiro", false), ("Tipo de arquivo", false), ("Mais usados", false)];
+
+    /// <summary>Ordena uma vez; depois dá para arrastar de novo.</summary>
+    void Sort(Fence fence)
+    {
+        var mode = PopupMenu.Show(menuOwner, SortModes);
+        if (mode < 0) return;
+        fence.Items = Layout.Sort(fence.Items, mode, k => Items.GetValueOrDefault(k)?.Name ?? k, Directory.Exists, File.GetLastWriteTimeUtc, k => Settings.Opens.GetValueOrDefault(k));
+        foreach (var w in windows) w.LoadItems();
+        Save();
+    }
+
+    public void LowerOthers(FenceWindow top)
+    {
+        foreach (var w in windows.Where(w => w != top)) SetWindowPos(w.Hwnd, HWND_BOTTOM, 0, 0, 0, 0, 0x13); // NOSIZE | NOMOVE | NOACTIVATE
+    }
+
+    public void Properties(Fence fence) => Dialogs.Properties(fence, Restyle, Save);
+
+    public bool IsButton(Fence host) => Settings.IconMode && !host.AsBox;
+
+    /// <summary>Liga ou desliga os botões em todas as cercas.</summary>
+    public void SetIconMode(bool value)
+    {
+        Settings.IconMode = value;
+        foreach (var fence in Settings.Fences) fence.AsBox = false;
+        Restyle();
+        Save();
+    }
+
+    /// <summary>Botões sempre juntos, ou cada um onde foi deixado.</summary>
+    public void SetIconRow(bool value)
+    {
+        Settings.IconRow = value;
+        Restyle();
+        Save();
+    }
+
+    /// <summary>Botão ou caixa para uma cerca só.</summary>
+    public void SetButton(Fence host, bool value)
+    {
+        if (value && !Settings.IconMode) // o primeiro botão: as outras continuam caixas
+        {
+            Settings.IconMode = true;
+            foreach (var fence in Settings.Fences) fence.AsBox = true;
+        }
+        host.AsBox = !value;
+        Restyle();
+        Save();
+    }
+
+    public void Restyle()
+    {
+        foreach (var w in windows) w.ApplyStyle();
+    }
+
+    // ---------- ocultar, Peek, privacidade ----------
+
+    public void ToggleHidden() => SetHidden(!hidden);
+
+    void SetHidden(bool value)
+    {
+        hidden = value;
+        foreach (var w in windows) ShowWindow(w.Hwnd, value ? SW_HIDE : 8); // SHOWNA
+    }
+
+    public void TogglePeek()
+    {
+        Peeking = !Peeking;
+        if (Peeking && hidden) SetHidden(false);
+        FenceHost.AllowRaise = true;
+        foreach (var w in windows)
+        {
+            const uint flags = 0x13; // NOSIZE | NOMOVE | NOACTIVATE
+            if (Peeking) SetWindowPos(w.Hwnd, -1, 0, 0, 0, 0, flags);
+            else
+            {
+                SetWindowPos(w.Hwnd, -2, 0, 0, 0, 0, flags);
+                SetWindowPos(w.Hwnd, HWND_BOTTOM, 0, 0, 0, 0, flags);
+            }
+        }
+        FenceHost.AllowRaise = false;
+        foreach (var w in windows) w.DesktopChanged();
+    }
+
+    public void TogglePrivacy()
+    {
+        Settings.Privacy = !Settings.Privacy;
+        Restyle();
+        Save();
+    }
+
+    // ---------- layouts ----------
+
+    static string Resolution() => $"{GetSystemMetrics(0)}x{GetSystemMetrics(1)}";
+
+    List<Placement> Snapshot() =>
+        Settings.Fences.Select(f => new Placement(f.Id, f.X, f.Y, f.Width, f.Height, f.TabOf, f.RolledUp)).ToList();
+
+    bool Apply(List<Placement> layout)
+    {
+        foreach (var p in layout)
+            if (Settings.Fences.FirstOrDefault(f => f.Id == p.Id) is { } fence)
+                (fence.X, fence.Y, fence.Width, fence.Height, fence.TabOf, fence.RolledUp) = (p.X, p.Y, p.Width, p.Height, p.TabOf, p.RolledUp);
+        return layout.Count > 0;
+    }
+
+    /// <summary>Snapshot manual da resolução atual (separado do layout automático).</summary>
+    public void SaveSnapshot() => SettingsStore.SaveLayout(Resolution() + "_snapshot", Snapshot());
+
+    public void RestoreSnapshot()
+    {
+        var saved = SettingsStore.LoadLayout(Resolution() + "_snapshot");
+        if (saved.Count == 0) return;
+        SettingsStore.SaveLayout(Resolution() + "_antes", Snapshot()); // para desfazer à mão
+        Apply(saved);
+        Rebuild();
+        Save();
+    }
+
+    /// <summary>
+    /// Resolução nova sem layout conhecido (ex.: jogo em 4:3): congela, sem mover nem gravar.
+    /// Ao voltar, ou em resolução já conhecida, reaplica o layout exato.
+    /// </summary>
+    public void DisplayChanged()
+    {
+        var now = Resolution();
+        if (now != Settings.Resolution && !SettingsStore.HasLayout(now)) { frozen = true; foreach (var w in windows) w.Reposition(); return; }
+        frozen = false;
+        if (now != Settings.Resolution && Apply(SettingsStore.LoadLayout(now))) Settings.Resolution = now;
+        Rebuild();
+    }
+
+    /// <summary>A área útil mudou (barra de tarefas): traz para dentro sem gravar; ao voltar, a posição salva reaparece.</summary>
+    public void WorkAreaChanged()
+    {
+        foreach (var w in windows) w.Reposition();
+    }
+
+    public void Moved()
+    {
+        // Arrastar uma cerca é o usuário na Área de Trabalho: a resolução atual passa a valer.
+        if (frozen) (Settings.Resolution, frozen) = (Resolution(), false);
+        Save();
+    }
+
+    // ---------- itens ----------
+
+    public void Open(string key, nint hwnd)
+    {
+        if (Peeking) TogglePeek();
+        Settings.Opens[key] = Settings.Opens.GetValueOrDefault(key) + 1;
+        Save();
+        Shell.Open(key, hwnd);
+    }
+
+    public void ShowItemMenu(IReadOnlyList<string> keys, Fence fence)
+    {
+        if (keys.Any(PathGuard.IsProtected)) return; // item de pasta do sistema: só abrir
+        if (ShellMenu.Show(menuOwner, keys) && ItemsOf(fence).FirstOrDefault(i => i.Key.Equals(keys[0], StringComparison.OrdinalIgnoreCase)) is { } item
+            && (File.Exists(item.Key) || Directory.Exists(item.Key)))
+        {
+            // O nome exibido pode esconder a extensão (.lnk): ela é mantida.
+            var file = Path.GetFileName(item.Key);
+            var extension = file.StartsWith(item.Name, StringComparison.OrdinalIgnoreCase) ? file[item.Name.Length..] : "";
+            Dialogs.Ask("Novo nome", item.Name, text =>
+            {
+                var renamed = Path.Combine(Path.GetDirectoryName(item.Key)!, text + extension);
+                if (text.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !PathGuard.IsProtected(item.Key) && !PathGuard.IsProtected(renamed))
+                    Shell.Rename(menuOwner, item.Key, renamed);
+            });
+        }
+        Changed(); // Lixeira e itens virtuais não avisam o FileSystemWatcher
+    }
+
+    /// <summary>Soltar numa cerca: entre virtuais só muda a config; portais e itens de fora passam pelo Shell.</summary>
+    public void Drop(IReadOnlyList<string> paths, Fence target, bool learn = false, string? before = null)
+    {
+        // O Shell nunca grava em pasta do sistema nem move algo de lá (mover entre cercas virtuais só muda a config).
+        if (target.Folder is { } folder)
+        {
+            if (PathGuard.IsProtected(folder)) return;
+            var outside = paths.Where(p => !p.StartsWith("::", StringComparison.Ordinal) && !PathGuard.IsProtected(p) &&
+                !string.Equals(Path.GetDirectoryName(p), folder, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (outside.Count > 0) Shell.DropOn(folder, outside);
+        }
+        else
+        {
+            var here = paths.Where(Items.ContainsKey).ToList();
+            if (here.Count > 0)
+            {
+                // Só o arraste do usuário ensina (não as regras nem a organização automática).
+                var taught = here.Where(k => learn && Settings.LearnFromDrag && !k.StartsWith("::", StringComparison.Ordinal) && !target.Items.Contains(k, StringComparer.OrdinalIgnoreCase)).ToList();
+                foreach (var key in taught) Categories.Learned[Path.GetFileName(key)] = target.Id;
+                if (taught.Count > 0) SettingsStore.SaveCategories(Categories);
+                Layout.Move(Settings, here, target, before);
+                foreach (var w in windows) w.LoadItems();
+                Save();
+            }
+            var outside = paths.Except(here).Where(p => !PathGuard.IsProtected(p)).ToList();
+            if (outside.Count == 0) return;
+            foreach (var path in outside)
+                pending[Path.Combine(DesktopItems.Folders[0], Path.GetFileName(path))] = target;
+            Shell.DropOn(null, outside);
+        }
+        Changed();
+    }
+
+    public void Dispose()
+    {
+        lasso.Dispose();
+        foreach (var w in watchers.Concat(portalWatchers.Values)) w.Dispose();
+    }
+
+    [DllImport("user32")] static extern int GetSystemMetrics(int index);
+    [DllImport("shell32")] static extern int SHQueryUserNotificationState(out int state);
+}

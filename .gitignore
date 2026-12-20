@@ -1,0 +1,9 @@
+/*
+!/.gitignore
+!/.github/
+!/README.md
+!/nuget.config
+!/instalar/
+!/src/
+src/**/bin/
+src/**/obj/
