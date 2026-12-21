@@ -54,7 +54,7 @@ sealed class FenceWindow : Window
     bool hovered, selected, dragSource;
     int edges, height;
     POINT dragFrom;
-    Box dragStart;
+    Box dragStart, rowStart;
     List<(FenceWindow Fence, Box Start)>? dragging;
     EventHandler<object>? animation;
 
@@ -119,6 +119,7 @@ sealed class FenceWindow : Window
             // O estilo inicial usou o DPI do monitor onde a janela nasceu, não o de destino.
             ApplyStyle();
             Reposition();
+            FenceHost.Repaint(Hwnd);
         };
         grid.RightTapped += (_, e) => e.Handled = true;
         Closed += (_, _) => StopAnimation();
@@ -133,19 +134,39 @@ sealed class FenceWindow : Window
     // Na linha, o cabeçalho da cerca aberta cobre a faixa dos botões: passar por ele troca de cerca sem tocar nos itens.
     bool InRow => IsButton && manager.Settings.IconRow;
     bool IsButton => manager.IsButton(Data);
-    int HeaderHeight => (int)((InRow ? MiniSide + 24 : Math.Max(32, Data.FontSize + 18)) * Scale);
+    int HeaderHeight => (int)((InRow && Strip == 2 ? MiniSide + 24 : Math.Max(32, Data.FontSize + 18)) * Scale);
     // Pelo modelo, não pela lista de janelas: o construtor roda antes de a janela entrar nela.
     List<Fence> Hosts => manager.Settings.Fences.Where(f => f.TabOf is null && manager.IsButton(f)).ToList();
-    Box RowSlot(int index) => Layout.RowSlot(FenceManager.Areas()[0], index, (int)(MiniSide * Scale), (int)(4 * Scale));
+    int Side => (int)(MiniSide * Scale);
+    int Gap => (int)(4 * Scale);
+    Box RowStart => manager.RowOrigin(Hosts.Count * (Side + Gap) - Gap, Side);
+    Box RowSlot(int index) => Layout.RowSlot(RowStart, index, Side, Gap, manager.Settings.RowVertical);
+    Box AreaOf(Box slot) => FenceManager.Areas().FirstOrDefault(a => a.Intersects(slot), FenceManager.Areas()[0]);
+    // De que lado da cerca aberta ficam os botões da linha (só depende do botão, não do tamanho dela).
+    int Strip
+    {
+        get
+        {
+            var slot = RowSlot(Hosts.IndexOf(Data));
+            return Layout.RowPanel(slot, AreaOf(slot), Side, Side, manager.Settings.RowVertical).Strip;
+        }
+    }
+    // Faixa vazia em DIPs sobre os botões; em cima quem faz esse papel é o cabeçalho.
+    Thickness RowPadding()
+    {
+        const int pad = MiniSide + 8;
+        return !InRow ? default : Strip switch { 1 => new(pad, 0, 0, 0), 4 => new(0, 0, pad, 0), 8 => new(0, 0, 0, pad), _ => default };
+    }
     // Botão e cerca aberta têm a mesma origem; origens diferentes fariam a cerca abrir e fechar sem parar.
     Box Place()
     {
-        var origin = InRow ? RowSlot(Hosts.IndexOf(Data)) : new Box(Data.X, Data.Y, 0, 0);
-        return manager.Visible(new(origin.X, origin.Y, TargetWidth(), TargetHeight()));
+        if (!InRow) return manager.Visible(new(Data.X, Data.Y, TargetWidth(), TargetHeight()));
+        var slot = RowSlot(Hosts.IndexOf(Data));
+        return Mini ? slot : Layout.RowPanel(slot, AreaOf(slot), TargetWidth(), TargetHeight(), manager.Settings.RowVertical).Window;
     }
     bool Mini => IsButton && !hovered && search.Visibility != Visibility.Visible;
-    int TargetWidth() => Mini ? (int)(MiniSide * Scale) : Data.Width;
-    int TargetHeight() => Mini ? (int)(MiniSide * Scale) : Data.RolledUp && !hovered ? HeaderHeight : FullHeight();
+    int TargetWidth() => Mini ? Side : Data.Width + (int)((RowPadding().Left + RowPadding().Right) * Scale);
+    int TargetHeight() => Mini ? Side : (Data.RolledUp && !hovered ? HeaderHeight : FullHeight()) + (int)(RowPadding().Bottom * Scale);
     int FullHeight() => !manager.Settings.AutoSize ? Data.Height
         : HeaderHeight + (int)((Layout.ContentHeight(items.Count, Data.Width / Scale, Tab.IconSize, Tab.Spacing, Tab.ListMode) + (search.Visibility == Visibility.Visible ? 40 : 0)) * Scale);
 
@@ -156,9 +177,11 @@ sealed class FenceWindow : Window
         header.Visibility = grid.Visibility = mini ? Visibility.Collapsed : Visibility.Visible;
         badge.Glyph = Glyph(Data);
         // Na linha os botões ficam por cima do alto da cerca: nome, abas e lupa descem para baixo deles.
-        title.VerticalAlignment = lens.VerticalAlignment = InRow ? VerticalAlignment.Bottom : VerticalAlignment.Center;
-        tabs.VerticalAlignment = InRow ? VerticalAlignment.Bottom : VerticalAlignment.Stretch;
-        title.Margin = new(32, 0, 32, InRow ? 2 : 0);
+        var under = InRow && Strip == 2;
+        title.VerticalAlignment = lens.VerticalAlignment = under ? VerticalAlignment.Bottom : VerticalAlignment.Center;
+        tabs.VerticalAlignment = under ? VerticalAlignment.Bottom : VerticalAlignment.Stretch;
+        title.Margin = new(32, 0, 32, under ? 2 : 0);
+        root.Padding = mini ? default : RowPadding();
         ToolTipService.SetToolTip(badge, Private(Data) && Data.MaskTitle ? null : Data.Title);
     }
 
@@ -332,7 +355,7 @@ sealed class FenceWindow : Window
     /// <summary>Fecha o que ficou aberto longe do mouse. A cerca de onde sai o arraste fica aberta até soltar.</summary>
     public void CloseIfOutside()
     {
-        if (dragSource || !hovered) return;
+        if (dragSource || dragging is not null || !hovered) return;
         GetCursorPos(out var p);
         var f = Frame;
         if (p.X < f.X || p.X >= f.Right || p.Y < f.Y || p.Y >= f.Bottom) Hover(false);
@@ -597,10 +620,13 @@ sealed class FenceWindow : Window
         if (!point.Properties.IsLeftButtonPressed) return;
         if (Mini) { Hover(true); e.Handled = true; return; } // só acontece no modo de abrir com clique
         edges = HitEdges(point.Position);
-        if (edges == 0 && point.Position.Y > header.ActualHeight) return;
+        var pad = root.Padding;
+        var onStrip = point.Position.X < pad.Left || point.Position.X > root.ActualWidth - pad.Right || point.Position.Y > root.ActualHeight - pad.Bottom;
+        if (edges == 0 && point.Position.Y > header.ActualHeight && !onStrip) return;
         if (edges == 0 && DoubleClicked()) { RollUpByClick(); e.Handled = true; return; }
         GetCursorPos(out dragFrom);
         dragStart = Frame;
+        if (InRow) rowStart = RowStart;
         var group = edges == 0 && selected ? manager.SelectedFences : [this];
         dragging = group.Select(f => (f, f.Frame)).ToList();
         root.CapturePointer(e.Pointer);
@@ -635,6 +661,14 @@ sealed class FenceWindow : Window
             return;
         }
         if (dx == 0 && dy == 0) return;
+        if (InRow)
+        {
+            if (Math.Abs(dx) + Math.Abs(dy) <= 8) return;
+            var to = rowStart with { X = rowStart.X + dx, Y = rowStart.Y + dy };
+            // Fora do evento do ponteiro: ao mudar de metade da tela a janela redimensiona.
+            DispatcherQueue.TryEnqueue(() => manager.MoveRow(to));
+            return;
+        }
         var moved = Layout.SnapMove(dragStart with { X = dragStart.X + dx, Y = dragStart.Y + dy }, others, areas);
         var batch = BeginDeferWindowPos(dragging.Count);
         foreach (var (fence, start) in dragging)
@@ -646,12 +680,11 @@ sealed class FenceWindow : Window
     {
         GetCursorPos(out var p);
         // Abas e a lupa moram no cabeçalho: ali passar o mouse não pode trocar de cerca.
-        if (manager.Members(Data).Count > 1 || p.X >= Frame.Right - (int)(40 * Scale)) return false;
-        var first = RowSlot(0);
-        if (p.Y < first.Y || p.Y >= first.Bottom || p.X < first.X) return false;
-        var index = (p.X - first.X) / (RowSlot(1).X - first.X);
+        if (Strip == 2 && (manager.Members(Data).Count > 1 || p.X >= Frame.Right - (int)(40 * Scale))) return false;
         var hosts = Hosts;
-        return index < hosts.Count && index != hosts.IndexOf(Data);
+        var mine = hosts.IndexOf(Data);
+        var start = RowStart;
+        return Enumerable.Range(0, hosts.Count).Any(i => i != mine && Layout.RowSlot(start, i, Side, Gap, manager.Settings.RowVertical) is var s && p.X >= s.X && p.X < s.Right && p.Y >= s.Y && p.Y < s.Bottom);
     }
 
     void EndDrag()
@@ -663,7 +696,7 @@ sealed class FenceWindow : Window
         if (p.X == dragFrom.X && p.Y == dragFrom.Y) return;
         // Soltar o título sobre o título de outra cerca junta as duas em abas.
         var moved = Math.Abs(p.X - dragFrom.X) + Math.Abs(p.Y - dragFrom.Y) > 8;
-        if (edges == 0 && moved && group.Count == 1 && manager.HeaderAt(p, this) is { } host)
+        if (edges == 0 && moved && !InRow && group.Count == 1 && manager.HeaderAt(p, this) is { } host)
         {
             manager.Join(Data, host.Data);
             return;
@@ -671,7 +704,7 @@ sealed class FenceWindow : Window
         foreach (var (fence, start) in group)
         {
             var box = fence.Frame;
-            // shortcut: a linha não se arrasta; guardar a posição dela só quando o usuário pedir.
+            // A posição da linha já foi guardada em MoveRow.
             if (InRow) continue;
             // Aberta a partir do botão, a janela pode ter sido empurrada para caber: vale só o deslocamento.
             if (IsButton) { fence.Data.X += box.X - start.X; fence.Data.Y += box.Y - start.Y; continue; }

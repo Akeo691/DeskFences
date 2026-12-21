@@ -1,3 +1,4 @@
+using DeskFences.Interop;
 using static DeskFences.Interop.Native;
 
 namespace DeskFences.Core;
@@ -51,5 +52,6 @@ static class DesktopShell
         SetWindowLongPtr(hwnd, GWL_EXSTYLE, GetWindowLongPtr(hwnd, GWL_EXSTYLE) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
         SetWindowLongPtr(hwnd, GWLP_HWNDPARENT, Progman);
         SetWindowPos(hwnd, HWND_BOTTOM, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        FenceHost.Lower(hwnd);
     }
 }

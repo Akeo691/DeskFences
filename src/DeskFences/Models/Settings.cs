@@ -13,8 +13,13 @@ sealed class Settings
     public bool DoubleClickRollUp { get; set; } = true;
     /// <summary>Cada cerca vira um botão pequeno, que abre ao passar o mouse.</summary>
     public bool IconMode { get; set; }
-    /// <summary>No modo ícone, os botões ficam juntos numa linha no alto da tela.</summary>
+    /// <summary>No modo ícone, os botões ficam juntos numa linha, que pode ser arrastada.</summary>
     public bool IconRow { get; set; }
+    /// <summary>A linha de botões em pé (coluna).</summary>
+    public bool RowVertical { get; set; }
+    /// <summary>Onde o usuário deixou a linha; nulo = alto do monitor principal.</summary>
+    public int? RowX { get; set; }
+    public int? RowY { get; set; }
     /// <summary>O botão só abre com clique, não ao passar o mouse.</summary>
     public bool IconClick { get; set; }
     /// <summary>Procura versão nova no GitHub ao abrir.</summary>

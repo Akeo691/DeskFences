@@ -56,7 +56,7 @@ sealed class IconWindow : Window
             root.BorderThickness = new Thickness(1);
             root.BorderBrush = new SolidColorBrush(Color.FromArgb(40, 128, 128, 128));
             root.ActualThemeChanged += (_, _) => Paint();
-            root.Loaded += (_, _) => { Paint(); Place(); };
+            root.Loaded += (_, _) => { Paint(); Place(); FenceHost.Repaint(Hwnd); };
             root.RightTapped += (_, e) => { e.Handled = true; DispatcherQueue.TryEnqueue(() => { if (kind == Kind.Trash) manager.TrashMenu(); else manager.LooseMenu(Key); }); };
             if (kind == Kind.Trash) BuildTrash(); else BuildLoose();
         }

@@ -99,15 +99,16 @@ static class SettingsWindow
         {
             var page = Page("Geral");
             Section(page, "Modo ícone");
-            ToggleSwitch? row = null, click = null;
+            ToggleSwitch? row = null, upright = null, click = null;
             Switch(page, "Cercas como botões", "Cada cerca vira um botão pequeno.", settings.IconMode, v =>
             {
                 manager.SetIconMode(v);
-                row!.IsEnabled = click!.IsEnabled = v;
+                row!.IsEnabled = upright!.IsEnabled = click!.IsEnabled = v;
             });
-            row = Switch(page, "Botões em linha", "Junta os botões no alto da tela.", settings.IconRow, v => { settings.IconRow = v; manager.Restyle(); });
+            row = Switch(page, "Botões em linha", "Junta os botões numa fileira; arraste para mover todos. Desligado, cada um fica solto.", settings.IconRow, v => { settings.IconRow = v; manager.Restyle(); });
+            upright = Switch(page, "Linha na vertical", "Os botões em linha ficam um embaixo do outro.", settings.RowVertical, v => { settings.RowVertical = v; manager.Restyle(); });
             click = Switch(page, "Abrir só com clique", "Desligado, a cerca abre ao passar o mouse.", settings.IconClick, v => settings.IconClick = v);
-            row.IsEnabled = click.IsEnabled = settings.IconMode;
+            row.IsEnabled = upright.IsEnabled = click.IsEnabled = settings.IconMode;
             Switch(page, "Lixeira fora das cercas", "Um botão no canto inferior direito. Arraste itens até ele para excluir.", settings.TrashButton, manager.SetTrashButton);
             Section(page, "Cercas");
             Switch(page, "Ajuste automático", "O tamanho da cerca acompanha a quantidade de ícones.", settings.AutoSize, v => { settings.AutoSize = v; manager.Restyle(); });

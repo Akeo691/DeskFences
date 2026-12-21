@@ -39,7 +39,13 @@ static class SelfTest
         var feed = """{"tag_name":"v1.2.0","assets":[{"name":"DeskFences-win-x64.zip","digest":"sha256:ab","size":10,"browser_download_url":"https://github.com/x/y.zip"}]}""";
         Check(Services.Updater.Parse(feed, new(1, 0, 0)) is { Sha256: "ab", Size: 10 } && Services.Updater.Parse(feed, new(1, 2, 0)) is null
             && Services.Updater.Parse(feed.Replace("sha256:ab", ""), new(1, 0, 0)) is null, "atualização: só versão mais nova e com SHA-256");
-        Check(Layout.RowSlot(new(0, 0, 1920, 1040), 2, 64, 4) == new Box(144, 8, 64, 64), "botões em linha no modo ícone");
+        Check(Layout.RowSlot(new(8, 8, 0, 0), 2, 64, 4, false) == new Box(144, 8, 64, 64)
+            && Layout.RowSlot(new(8, 8, 0, 0), 2, 64, 4, true) == new Box(8, 144, 64, 64), "botões em linha, deitada e em pé");
+        var screen = new Box(0, 0, 1920, 1040);
+        var panels = new[] { (new Box(8, 8, 64, 64), false, 2), (new Box(900, 968, 64, 64), false, 8), (new Box(8, 500, 64, 64), true, 1), (new Box(1848, 900, 64, 64), true, 4), (new Box(928, 488, 64, 64), false, 2) };
+        Check(panels.All(p => Layout.RowPanel(p.Item1, screen, 600, 900, p.Item2) is var (w, strip) && strip == p.Item3
+            && w.X <= p.Item1.X && w.Right >= p.Item1.Right && w.Y <= p.Item1.Y && w.Bottom >= p.Item1.Bottom
+            && w.X >= 0 && w.Y >= 0 && w.Right <= screen.Right && w.Bottom <= screen.Bottom), "cerca aberta da linha cabe na tela e cobre o botão");
         Check(Layout.Clamp(new(1700, 900, 360, 280), [new(0, 0, 1440, 1032)]) is { X: 1080, Y: 752, W: 360, H: 280 }, "cerca fora da tela volta para dentro");
         Check(Layout.Clamp(new(-100, 100, 360, 280), areas) is { X: -100 }, "cerca entre dois monitores fica onde está");
         Check(Layout.ContentHeight(16, 390, 48, 8, false) == 4 * 96 + 8 && Layout.ContentHeight(13, 570, 48, 8, false) == 3 * 96 + 8

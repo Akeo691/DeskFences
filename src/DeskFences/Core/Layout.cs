@@ -47,8 +47,31 @@ static class Layout
         return sorted.ThenBy(name, text).ToList();
     }
 
-    /// <summary>Lugar do botão na linha do modo ícone, no alto do monitor principal.</summary>
-    public static Box RowSlot(Box area, int index, int side, int gap) => new(area.X + 8 + index * (side + gap), area.Y + 8, side, side);
+    /// <summary>Lugar do botão na linha do modo ícone, a partir do canto onde ela começa.</summary>
+    public static Box RowSlot(Box row, int index, int side, int gap, bool vertical) =>
+        new(row.X + (vertical ? 0 : index * (side + gap)), row.Y + (vertical ? index * (side + gap) : 0), side, side);
+
+    /// <summary>
+    /// Cerca aberta a partir de um botão da linha: cresce para o lado com mais espaço e sempre cobre o botão
+    /// (senão ela abriria e fecharia sem parar). Strip diz onde fica o botão: 1 esquerda, 2 topo, 4 direita, 8 base.
+    /// </summary>
+    public static (Box Window, int Strip) RowPanel(Box slot, Box area, int width, int height, bool vertical)
+    {
+        if (vertical)
+        {
+            var left = slot.X - area.X <= area.Right - slot.Right;
+            var w = Math.Min(width, left ? area.Right - slot.X : slot.Right - area.X);
+            var h = Math.Min(height, area.H);
+            return (new(left ? slot.X : slot.Right - w, Math.Clamp(slot.Y, area.Y, area.Bottom - h), w, h), left ? 1 : 4);
+        }
+        else
+        {
+            var top = slot.Y - area.Y <= area.Bottom - slot.Bottom;
+            var h = Math.Min(height, top ? area.Bottom - slot.Y : slot.Bottom - area.Y);
+            var w = Math.Min(width, area.W);
+            return (new(Math.Clamp(slot.X, area.X, area.Right - w), top ? slot.Y : slot.Bottom - h, w, h), top ? 2 : 8);
+        }
+    }
 
     public static Box Clamp(Box b, IReadOnlyList<Box> areas)
     {

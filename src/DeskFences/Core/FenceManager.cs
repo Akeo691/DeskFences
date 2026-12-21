@@ -344,9 +344,10 @@ sealed class FenceManager : IDisposable
 
     public void LowerOthers(FenceWindow? top)
     {
-        foreach (var w in icons) SetWindowPos(w.Hwnd, HWND_BOTTOM, 0, 0, 0, 0, 0x13);
-        foreach (var w in windows.Where(w => w != top)) SetWindowPos(w.Hwnd, HWND_BOTTOM, 0, 0, 0, 0, 0x13); // NOSIZE | NOMOVE | NOACTIVATE
-        if (catcher is not null && dragging is not null) SetWindowPos(catcher.Hwnd, HWND_BOTTOM, 0, 0, 0, 0, 0x13);
+        if (Peeking) return; // descer tiraria o "sempre no topo" do Peek
+        foreach (var w in icons) FenceHost.Lower(w.Hwnd);
+        foreach (var w in windows.Where(w => w != top)) FenceHost.Lower(w.Hwnd);
+        if (catcher is not null && dragging is not null) FenceHost.Lower(catcher.Hwnd);
     }
 
     public void Properties(Fence fence) => Dialogs.Properties(fence, Restyle, Save);
@@ -381,6 +382,21 @@ sealed class FenceManager : IDisposable
         host.AsBox = !value;
         Restyle();
         Save();
+    }
+
+    /// <summary>Canto onde a linha de botões começa, sempre dentro da tela.</summary>
+    public Box RowOrigin(int length, int side)
+    {
+        var first = Areas()[0];
+        var (w, h) = Settings.RowVertical ? (side, length) : (length, side);
+        return Layout.Clamp(new(Settings.RowX ?? first.X + 8, Settings.RowY ?? first.Y + 8, w, h), Areas());
+    }
+
+    public void MoveRow(Box to)
+    {
+        var box = Layout.Clamp(Layout.SnapMove(to, [], Areas()), Areas());
+        (Settings.RowX, Settings.RowY) = (box.X, box.Y);
+        foreach (var w in windows) w.Reposition();
     }
 
     public void Restyle()
@@ -575,10 +591,30 @@ sealed class FenceManager : IDisposable
             catcher ??= new IconWindow(this, IconWindow.Kind.Catcher);
             catcher.Place();
             ShowWindow(catcher.Hwnd, 8); // SHOWNA
-            SetWindowPos(catcher.Hwnd, HWND_BOTTOM, 0, 0, 0, 0, 0x13);
+            FenceHost.Lower(catcher.Hwnd);
+            Punch(catcher);
         }
         else if (catcher is not null) ShowWindow(catcher.Hwnd, SW_HIDE);
     }
+
+    // A camada não pode cobrir cercas nem ícones (a ordem das janelas não garante isso): recorta cada um dela.
+    void Punch(IconWindow layer)
+    {
+        var all = layer.Frame;
+        var region = CreateRectRgn(0, 0, all.W, all.H);
+        foreach (var b in windows.Select(w => w.Frame).Concat(icons.Select(w => w.Frame)))
+        {
+            var hole = CreateRectRgn(b.X - all.X, b.Y - all.Y, b.Right - all.X, b.Bottom - all.Y);
+            CombineRgn(region, region, hole, 4); // RGN_DIFF
+            DeleteObject(hole);
+        }
+        SetWindowRgn(layer.Hwnd, region, true); // o Windows passa a ser dono da região
+    }
+
+    [System.Runtime.InteropServices.DllImport("gdi32")] static extern nint CreateRectRgn(int left, int top, int right, int bottom);
+    [System.Runtime.InteropServices.DllImport("gdi32")] static extern int CombineRgn(nint to, nint a, nint b, int mode);
+    [System.Runtime.InteropServices.DllImport("gdi32")] static extern bool DeleteObject(nint handle);
+    [System.Runtime.InteropServices.DllImport("user32")] static extern int SetWindowRgn(nint hwnd, nint region, bool redraw);
 
     // ---------- itens ----------
 

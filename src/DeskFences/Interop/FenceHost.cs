@@ -29,6 +29,7 @@ static class FenceHost
     [DllImport("gdi32")] static extern nint GetStockObject(int i);
     [DllImport("user32")] static extern bool GetClientRect(nint hwnd, out RECT r);
     [DllImport("user32")] static extern int FillRect(nint dc, ref RECT r, nint brush);
+    [DllImport("user32")] static extern bool GetWindowRect(nint hwnd, out RECT r);
 
     public static void Prepare(nint hwnd)
     {
@@ -41,6 +42,38 @@ static class FenceHost
         var blur = new BLURBEHIND { Flags = 3, Enable = 1, Region = region };
         DwmEnableBlurBehindWindow(hwnd, ref blur);
         DeleteObject(region);
+    }
+
+    /// <summary>
+    /// Às vezes o XAML perde o primeiro desenho e a janela fica vazia na tela; só mudar o tamanho faz pintar
+    /// (RedrawWindow não adianta). Alarga 1 px e volta.
+    /// </summary>
+    public static async void Repaint(nint hwnd)
+    {
+        foreach (var wait in (int[])[500, 3000])
+        {
+            await Task.Delay(wait);
+            if (!GetWindowRect(hwnd, out var before)) return;
+            var width = before.R - before.L;
+            Resize(hwnd, width + 1, before.B - before.T);
+            await Task.Delay(100);
+            // Só desfaz se nada mexeu no tamanho nesse meio tempo (a cerca pode ter aberto ou fechado).
+            if (GetWindowRect(hwnd, out var now) && now.R - now.L == width + 1) Resize(hwnd, width, now.B - now.T);
+        }
+
+        static void Resize(nint hwnd, int w, int h) => SetWindowPos(hwnd, 0, 0, 0, w, h, 0x16); // NOMOVE | NOZORDER | NOACTIVATE
+    }
+
+    /// <summary>
+    /// Manda para o fundo. Numa janela com dona, o Windows troca o HWND_BOTTOM por outro valor antes de avisar,
+    /// e o filtro abaixo barraria a própria descida; por isso ele é liberado durante a chamada.
+    /// </summary>
+    public static void Lower(nint hwnd)
+    {
+        var allowed = AllowRaise;
+        AllowRaise = true;
+        SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, 0x13); // NOSIZE | NOMOVE | NOACTIVATE
+        AllowRaise = allowed;
     }
 
     static nint Handle(nint hwnd, uint msg, nint w, nint l, nuint id, nint data)
