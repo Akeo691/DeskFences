@@ -21,6 +21,10 @@ sealed class Settings
     public int? RowX { get; set; }
     public int? RowY { get; set; }
     /// <summary>O botão só abre com clique, não ao passar o mouse.</summary>
+    /// <summary>Estilo dos botões (ver ButtonStyle.All).</summary>
+    public string IconStyle { get; set; } = "line";
+    /// <summary>Cor dos estilos coloridos (ver ButtonStyle.Colours).</summary>
+    public string IconColor { get; set; } = "auto";
     public bool IconClick { get; set; }
     /// <summary>Procura versão nova no GitHub ao abrir.</summary>
     public bool CheckUpdates { get; set; } = true;

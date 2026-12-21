@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <Version>1.0.5</Version>
+    <Version>1.0.6</Version>
     <!-- sem .pdb: o caminho da pasta de quem compilou não vai no pacote -->
     <DebugType>none</DebugType>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
@@ -19,8 +19,10 @@
     <ApplicationIcon>app.ico</ApplicationIcon>
     <SatelliteResourceLanguages>pt-BR;en-US</SatelliteResourceLanguages>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <!-- Sem a thread de GC em segundo plano: menos memória reservada num app quase sempre parado. ReadyToRun fica de fora: baixaria o pacote crossgen2 (sem rede). -->
+    <!-- Sem a thread de GC em segundo plano: menos memória reservada num app quase sempre parado. -->
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <!-- Pré-compilado: abre mais rápido, em troca de um pacote um pouco maior. -->
+    <PublishReadyToRun>true</PublishReadyToRun>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.*" />

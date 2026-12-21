@@ -399,9 +399,33 @@ sealed class FenceManager : IDisposable
         foreach (var w in windows) w.Reposition();
     }
 
+    /// <summary>Em que monitor (índice de Areas) está o começo da linha de botões.</summary>
+    public int RowMonitor
+    {
+        get
+        {
+            var areas = Areas();
+            var origin = RowOrigin(1, 1);
+            for (var i = 0; i < areas.Count; i++)
+                if (areas[i].Intersects(origin)) return i;
+            return 0;
+        }
+    }
+
+    /// <summary>Leva a linha para outro monitor, na mesma distância do canto.</summary>
+    public void RowToMonitor(int index)
+    {
+        var areas = Areas();
+        var origin = RowOrigin(1, 1);
+        var from = areas[RowMonitor];
+        MoveRow(new(areas[index].X + origin.X - from.X, areas[index].Y + origin.Y - from.Y, 1, 1));
+        Save();
+    }
+
     public void Restyle()
     {
         foreach (var w in windows) w.ApplyStyle();
+        foreach (var w in icons) w.Paint();
     }
 
     // ---------- ocultar, Peek, privacidade ----------

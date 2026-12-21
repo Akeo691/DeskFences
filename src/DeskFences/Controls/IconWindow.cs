@@ -177,7 +177,16 @@ sealed class IconWindow : Window
         SetWindowPos(Hwnd, 0, box.X, box.Y, box.W, box.H, 0x14); // NOZORDER | NOACTIVATE
     }
 
-    void Paint() => root.Background = new SolidColorBrush(root.ActualTheme == ElementTheme.Light ? Color.FromArgb(153, 243, 243, 243) : Color.FromArgb(153, 32, 32, 32));
+    public void Paint()
+    {
+        if (kind == Kind.Catcher) return;
+        root.Background = new SolidColorBrush(root.ActualTheme == ElementTheme.Light ? Color.FromArgb(153, 243, 243, 243) : Color.FromArgb(153, 32, 32, 32));
+        if (kind != Kind.Trash || root.Children.FirstOrDefault() is not FontIcon icon) return;
+        root.CornerRadius = new CornerRadius(8);
+        root.BorderThickness = new Thickness(1);
+        root.BorderBrush = new SolidColorBrush(Color.FromArgb(40, 128, 128, 128));
+        ButtonStyle.Apply(root, icon, manager.Settings.IconStyle, manager.Settings.IconColor, 7); // vermelho no fundo colorido
+    }
 
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     [DllImport("user32")] static extern bool GetWindowRect(nint hwnd, out RECT r);

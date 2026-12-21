@@ -98,18 +98,6 @@ static class SettingsWindow
         void General()
         {
             var page = Page("Geral");
-            Section(page, "Modo ícone");
-            ToggleSwitch? row = null, upright = null, click = null;
-            Switch(page, "Cercas como botões", "Cada cerca vira um botão pequeno.", settings.IconMode, v =>
-            {
-                manager.SetIconMode(v);
-                row!.IsEnabled = upright!.IsEnabled = click!.IsEnabled = v;
-            });
-            row = Switch(page, "Botões em linha", "Junta os botões numa fileira; arraste para mover todos. Desligado, cada um fica solto.", settings.IconRow, v => { settings.IconRow = v; manager.Restyle(); });
-            upright = Switch(page, "Linha na vertical", "Os botões em linha ficam um embaixo do outro.", settings.RowVertical, v => { settings.RowVertical = v; manager.Restyle(); });
-            click = Switch(page, "Abrir só com clique", "Desligado, a cerca abre ao passar o mouse.", settings.IconClick, v => settings.IconClick = v);
-            row.IsEnabled = upright.IsEnabled = click.IsEnabled = settings.IconMode;
-            Switch(page, "Lixeira fora das cercas", "Um botão no canto inferior direito. Arraste itens até ele para excluir.", settings.TrashButton, manager.SetTrashButton);
             Section(page, "Cercas");
             Switch(page, "Ajuste automático", "O tamanho da cerca acompanha a quantidade de ícones.", settings.AutoSize, v => { settings.AutoSize = v; manager.Restyle(); });
             Switch(page, "Recolher com duplo clique", "Duplo clique no nome da cerca recolhe e expande.", settings.DoubleClickRollUp, v => settings.DoubleClickRollUp = v);
@@ -122,6 +110,7 @@ static class SettingsWindow
             using (var run = Registry.CurrentUser.OpenSubKey(RunKey))
                 Switch(page, "Iniciar com o Windows", "", run?.GetValue("DeskFences") is not null, SetStartup);
             Switch(page, "Procurar atualizações ao abrir", "Consulta o GitHub cerca de 15 segundos depois de abrir.", settings.CheckUpdates, v => settings.CheckUpdates = v);
+            Section(page, "Atualizações e arquivos");
             Button? check = null;
             check = Act(page, "Atualizações", $"Versão instalada: {Updater.Current}", "Procurar", async () =>
             {
@@ -143,18 +132,62 @@ static class SettingsWindow
             Note(page, "Para o ícone ficar sempre visível perto do relógio: Configurações do Windows > Personalização > Barra de tarefas > Outros ícones da bandeja.");
         }
 
+        void Buttons()
+        {
+            var page = Page("Botões");
+            Section(page, "Modo");
+            ToggleSwitch? row = null, upright = null, click = null;
+            var monitor = new ComboBox { MinWidth = 180 };
+            Switch(page, "Cercas como botões", "Cada cerca vira um botão pequeno.", settings.IconMode, v =>
+            {
+                manager.SetIconMode(v);
+                row!.IsEnabled = upright!.IsEnabled = click!.IsEnabled = v;
+                monitor.IsEnabled = v && settings.IconRow && monitor.Items.Count > 1;
+            });
+            click = Switch(page, "Abrir só com clique", "Desligado, a cerca abre ao passar o mouse.", settings.IconClick, v => settings.IconClick = v);
+            Section(page, "Posição");
+            row = Switch(page, "Botões em linha", "Junta os botões numa fileira; arraste para mover todos. Desligado, cada um fica solto.", settings.IconRow, v => { settings.IconRow = v; manager.Restyle(); monitor.IsEnabled = v && monitor.Items.Count > 1; });
+            upright = Switch(page, "Linha na vertical", "Os botões em linha ficam um embaixo do outro.", settings.RowVertical, v => { settings.RowVertical = v; manager.Restyle(); });
+            row.IsEnabled = upright.IsEnabled = click.IsEnabled = settings.IconMode;
+            var areas = FenceManager.Areas(); // o principal vem primeiro
+            for (var i = 0; i < areas.Count; i++)
+            {
+                var side = areas[i].X < areas[0].X ? " (à esquerda)" : areas[i].X > areas[0].X ? " (à direita)" : "";
+                monitor.Items.Add(new ComboBoxItem { Content = i == 0 ? "Principal" : $"Monitor {i + 1}{side}" });
+            }
+            monitor.SelectedIndex = manager.RowMonitor;
+            monitor.IsEnabled = settings.IconMode && settings.IconRow && areas.Count > 1;
+            monitor.SelectionChanged += (_, _) => manager.RowToMonitor(monitor.SelectedIndex);
+            Card(page, "Monitor", "Onde fica a linha de botões. Também dá para arrastar a linha até lá.", monitor);
+            Section(page, "Formato");
+            var style = new ComboBox { MinWidth = 180 };
+            foreach (var (text, value) in ButtonStyle.All) style.Items.Add(new ComboBoxItem { Content = text, Tag = value, IsSelected = value == settings.IconStyle });
+            style.SelectionChanged += (_, _) => { settings.IconStyle = (string)((ComboBoxItem)style.SelectedItem).Tag; manager.Restyle(); manager.Save(); };
+            Card(page, "Estilo dos botões", "Vale para todos os botões.", style);
+            Section(page, "Cores");
+            var colour = new ComboBox { MinWidth = 180 };
+            foreach (var (text, value) in ButtonStyle.Colours) colour.Items.Add(new ComboBoxItem { Content = text, Tag = value, IsSelected = value == settings.IconColor });
+            colour.SelectionChanged += (_, _) => { settings.IconColor = (string)((ComboBoxItem)colour.SelectedItem).Tag; ButtonStyle.Forget(); manager.Restyle(); manager.Save(); };
+            Card(page, "Cor dos botões coloridos", "Vale para Fundo colorido e Desenho colorido.", colour);
+            Section(page, "Lixeira");
+            Switch(page, "Lixeira fora das cercas", "Um botão no canto inferior direito. Arraste itens até ele para excluir.", settings.TrashButton, manager.SetTrashButton);
+        }
+
         void Fences()
         {
             var page = Page("Cercas e portais");
+            Section(page, "Criar");
             var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             Button(bar, "Nova cerca", () => { manager.NewFence(); Fences(); });
             Button(bar, "Novo portal de pasta...", manager.NewPortal);
             Button(bar, "Atualizar lista", Fences);
             page.Children.Add(bar);
+            Section(page, "Mostrar todas como");
             var all = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            Button(all, "Todas como botões", () => { manager.SetIconMode(true); Fences(); });
-            Button(all, "Todas como caixas", () => { manager.SetIconMode(false); Fences(); });
+            Button(all, "Botões", () => { manager.SetIconMode(true); Fences(); });
+            Button(all, "Caixas", () => { manager.SetIconMode(false); Fences(); });
             page.Children.Add(all);
+            Section(page, "Suas cercas");
             foreach (var fence in settings.Fences.ToList())
             {
                 var kind = fence.Folder is null ? $"{fence.Items.Count} itens" : "portal: " + fence.Folder;
@@ -210,11 +243,12 @@ static class SettingsWindow
                 Button(row, "Remover", () => { manager.RuleList.Remove(rule); SettingsStore.SaveRules(manager.RuleList); Organize(); });
                 page.Children.Add(row);
             }
-            var type = new ComboBox { Header = "Condição", Width = 220 };
+            Section(page, "Nova regra");
+            var type = new ComboBox { Header = "Condição", Width = 200 };
             foreach (var (text, value) in types) type.Items.Add(new ComboBoxItem { Content = text, Tag = value });
             type.SelectedIndex = 0;
-            var value2 = new TextBox { Header = "Valor", Width = 180 };
-            var fence = new ComboBox { Header = "Vai para", Width = 220 };
+            var value2 = new TextBox { Header = "Valor", Width = 160 };
+            var fence = new ComboBox { Header = "Vai para", Width = 200 };
             foreach (var f in virtualFences) fence.Items.Add(new ComboBoxItem { Content = f.Title, Tag = f.Id });
             fence.SelectedIndex = 0;
             page.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { type, value2, fence } });
@@ -252,17 +286,19 @@ static class SettingsWindow
                 box.LostFocus += (_, _) => { if (box.Text.Trim() != current) { current = box.Text.Trim(); set(current); manager.Save(); tray.RegisterHotkeys(settings); Keys(); } };
                 Card(page, header, "", box);
             }
+            Section(page, "Atalhos de teclado");
             Key("Busca rápida", settings.PaletteKey, v => settings.PaletteKey = v);
             Key("Peek (trazer as cercas para a frente)", settings.PeekKey, v => settings.PeekKey = v);
             Key("Modo privacidade", settings.PrivacyKey, v => settings.PrivacyKey = v);
             if (tray.FailedHotkeys.Length > 0) Note(page, "Não registrados (em uso por outro programa ou escritos errado): " + tray.FailedHotkeys);
             Note(page, "Escreva como Ctrl+Alt+Space, Ctrl+Shift+F9, Alt+Space.");
-            Note(page, "DeskFences funciona 100% no computador: sem conta, sem licença e sem acesso à internet.");
+            Section(page, "Sobre");
+            Note(page, "DeskFences funciona 100% no computador: sem conta e sem licença. A internet é usada só para procurar atualizações.");
         }
 
         var pages = new (string Name, string Glyph, Action Show)[]
         {
-            ("Geral", "\uE713", General), ("Cercas e portais", "\uF0E2", Fences), ("Aparência", "\uE790", Appearance),
+            ("Geral", "\uE713", General), ("Botões", "\uE739", Buttons), ("Cercas e portais", "\uF0E2", Fences), ("Aparência", "\uE790", Appearance),
             ("Organização", "\uE8CB", Organize), ("Layouts", "\uE81E", Layouts), ("Atalhos e sobre", "\uE765", Keys),
         };
         foreach (var page in pages)

@@ -90,6 +90,7 @@ static class Dialogs
         var panel = new StackPanel { Spacing = 12 };
 
         T Add<T>(T control) where T : UIElement { panel.Children.Add(control); return control; }
+        void Section(string text) => Add(new TextBlock { Text = text, FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new(0, 12, 0, 0) });
 
         void Choice(string header, (string Text, object Value)[] options, object current, Action<object> set)
         {
@@ -122,19 +123,25 @@ static class Dialogs
             Add(new Expander { Header = header, HorizontalAlignment = HorizontalAlignment.Stretch, Content = new StackPanel { Spacing = 8, Children = { picker, reset } } });
         }
 
-        Choice("Tema da cerca (sem cor própria)", [("Automático (segue o Windows)", "auto"), ("Claro", "light"), ("Escuro", "dark")], fence.Theme, v => fence.Theme = (string)v);
+        Section("Título");
         Choice("Título", [("Sempre visível", "always"), ("Só ao passar o mouse", "hover"), ("Oculto", "hidden")], fence.TitleMode, v => fence.TitleMode = (string)v);
         Choice("Fonte do título", new[] { "Segoe UI Variable", "Segoe UI", "Bahnschrift", "Consolas", "Georgia" }.Select(f => (f, (object)f)).ToArray(), fence.Font, v => fence.Font = (string)v);
         Range("Tamanho da fonte", 10, 24, 1, fence.FontSize, v => fence.FontSize = v);
+        Section("Tamanhos");
         Choice("Tamanho dos ícones", [("Pequeno (32)", 32), ("Médio (48)", 48), ("Grande (64)", 64), ("Muito grande (96)", 96)], fence.IconSize, v => fence.IconSize = (int)v);
         Range("Espaço entre ícones", 0, 32, 2, fence.Spacing, v => fence.Spacing = (int)v);
-        Range("Opacidade do fundo", 0.05, 1, 0.05, fence.Opacity, v => fence.Opacity = v);
-        Range("Arredondamento dos cantos", 0, 24, 1, fence.Radius, v => fence.Radius = (int)v);
+        Section("Cores");
+        Choice("Tema da cerca (sem cor própria)", [("Automático (segue o Windows)", "auto"), ("Claro", "light"), ("Escuro", "dark")], fence.Theme, v => fence.Theme = (string)v);
         Colour("Cor de fundo", fence.Color, v => fence.Color = v);
         Colour("Cor do título", fence.TitleColor, v => fence.TitleColor = v);
+        Range("Opacidade do fundo", 0.05, 1, 0.05, fence.Opacity, v => fence.Opacity = v);
+        Section("Formato");
+        Range("Arredondamento dos cantos", 0, 24, 1, fence.Radius, v => fence.Radius = (int)v);
+        Switch("Mostrar como lista", fence.ListMode, v => fence.ListMode = v);
+        Section("Comportamento");
         Switch("Abrir com um clique", fence.SingleClick, v => fence.SingleClick = v);
         Switch("Ocultar setas de atalho e selos do OneDrive", fence.HideOverlays, v => fence.HideOverlays = v);
-        Switch("Mostrar como lista", fence.ListMode, v => fence.ListMode = v);
+        Section("Privacidade");
         Switch("Privacidade sempre nesta cerca", fence.AlwaysPrivate, v => fence.AlwaysPrivate = v);
         Choice("Na privacidade, revelar", [("Ao passar o mouse", "hover"), ("Quando a Área de Trabalho está ativa", "desktop"), ("Nunca", "never")], fence.Reveal, v => fence.Reveal = (string)v);
         Switch("Na privacidade, esconder o título", fence.MaskTitle, v => fence.MaskTitle = v);

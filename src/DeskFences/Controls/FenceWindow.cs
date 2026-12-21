@@ -182,6 +182,7 @@ sealed class FenceWindow : Window
         tabs.VerticalAlignment = under ? VerticalAlignment.Bottom : VerticalAlignment.Stretch;
         title.Margin = new(32, 0, 32, under ? 2 : 0);
         root.Padding = mini ? default : RowPadding();
+        ApplyColors(); // o estilo do botão vale só enquanto ele é botão
         ToolTipService.SetToolTip(badge, Private(Data) && Data.MaskTitle ? null : Data.Title);
     }
 
@@ -325,6 +326,8 @@ sealed class FenceWindow : Window
         var accent = (Color)Application.Current.Resources["SystemAccentColor"];
         root.BorderThickness = new Thickness(selected ? 2 : 1);
         root.BorderBrush = new SolidColorBrush(selected ? accent : Color.FromArgb(40, 128, 128, 128));
+        root.CornerRadius = new CornerRadius(Data.Radius);
+        if (Mini) ButtonStyle.Apply(root, badge, manager.Settings.IconStyle, manager.Settings.IconColor, Hosts.IndexOf(Data));
     }
 
     void ApplyTitle()
