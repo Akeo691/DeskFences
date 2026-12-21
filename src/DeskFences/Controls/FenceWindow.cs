@@ -346,6 +346,7 @@ sealed class FenceWindow : Window
             {
                 Reposition();
                 if (hovered) manager.LowerOthers(this); // as cercas nunca sobem: as outras descem
+                else FenceHost.Repaint(Hwnd, 300); // ao voltar a ser botão também pode ficar vazio
             });
         }
         else if (Data.RolledUp && search.Visibility != Visibility.Visible) SetHeight(TargetHeight(), animate: true);

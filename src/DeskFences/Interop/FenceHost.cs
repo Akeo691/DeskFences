@@ -48,15 +48,16 @@ static class FenceHost
     /// Às vezes o XAML perde o primeiro desenho e a janela fica vazia na tela; só mudar o tamanho faz pintar
     /// (RedrawWindow não adianta). Alarga 1 px e volta.
     /// </summary>
-    public static async void Repaint(nint hwnd)
+    public static async void Repaint(nint hwnd, params int[] waits)
     {
-        foreach (var wait in (int[])[500, 3000])
+        // Sem tempos informados (janela nova): insiste, porque no início o XAML pode estar ocupado.
+        foreach (var wait in waits.Length > 0 ? waits : [500, 3000, 10000, 30000])
         {
             await Task.Delay(wait);
             if (!GetWindowRect(hwnd, out var before)) return;
             var width = before.R - before.L;
             Resize(hwnd, width + 1, before.B - before.T);
-            await Task.Delay(100);
+            await Task.Delay(400); // curto demais e o XAML só vê o tamanho final, sem redesenhar
             // Só desfaz se nada mexeu no tamanho nesse meio tempo (a cerca pode ter aberto ou fechado).
             if (GetWindowRect(hwnd, out var now) && now.R - now.L == width + 1) Resize(hwnd, width, now.B - now.T);
         }
