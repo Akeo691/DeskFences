@@ -121,8 +121,8 @@ static class ButtonStyle
         switch (style)
         {
             case "light":
-                // Translúcida demais, o papel de parede apagava os nomes: a opacidade escolhida vale só no terço de cima.
-                if (!ownColour) panel.Background = new SolidColorBrush(Argb((byte)(170 + alpha / 3), 0xF3F3F3));
+                // Translúcida demais, o papel de parede apagava os nomes: a opacidade escolhida só mexe no último sexto.
+                if (!ownColour) panel.Background = new SolidColorBrush(Argb((byte)(210 + alpha / 6), 0xF3F3F3));
                 break;
             case "color":
                 var c = Argb(0xFF, chosen ?? colours[Math.Max(0, index) % colours.Length]);

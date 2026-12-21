@@ -311,7 +311,7 @@ sealed class FenceManager : IDisposable
         var others = windows.Where(w => w != window).Select(w => w.Data).ToList();
         var entries = new List<(string?, bool)>
         {
-            ("Renomear", false), ("Recolher", window.Data.RolledUp), ("Privacidade sempre nesta cerca", fence.AlwaysPrivate), ("Propriedades...", false), (null, false),
+            ("Renomear", false), (IsButton(window.Data) ? null : "Recolher", window.Data.RolledUp), ("Privacidade sempre nesta cerca", fence.AlwaysPrivate), ("Propriedades...", false), (null, false),
             ("Nova cerca", false), ("Novo portal de pasta...", false), ("Excluir", false),
             (fence == window.Data ? null : "Separar esta aba", false), ("Mostrar como botão", IsButton(window.Data)), (Settings.IconMode ? "Manter botões juntos" : null, Settings.IconRow), (fence.Folder is null ? "Ordenar por..." : null, false), (null, false),
         };
@@ -358,7 +358,23 @@ sealed class FenceManager : IDisposable
         if (catcher is not null && dragging is not null) FenceHost.Lower(catcher.Hwnd);
     }
 
-    public void Properties(Fence fence) => Dialogs.Properties(fence, Restyle, Save);
+    public void Properties(Fence fence) => Dialogs.Properties(fence, Restyle, Save, SetColumns);
+
+    /// <summary>Fixa as colunas de ícones da cerca (0 = automático, pela largura).</summary>
+    void SetColumns(Fence fence, int columns)
+    {
+        fence.Columns = columns;
+        foreach (var w in windows.Where(w => Members(w.Data).Contains(fence))) w.ApplyStyle();
+        Save();
+    }
+
+    /// <summary>As mesmas colunas em todas as cercas.</summary>
+    public void SetAllColumns(int columns)
+    {
+        foreach (var fence in Settings.Fences) fence.Columns = columns;
+        foreach (var w in windows) w.ApplyStyle();
+        Save();
+    }
 
     public bool IsButton(Fence host) => Settings.IconMode && !host.AsBox;
 

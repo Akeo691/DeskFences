@@ -100,8 +100,14 @@ static class SettingsWindow
             var page = Page("Geral");
             Section(page, "Cercas");
             Switch(page, "Ajuste automático", "O tamanho da cerca acompanha a quantidade de ícones.", settings.AutoSize, v => { settings.AutoSize = v; manager.Restyle(); });
-            Switch(page, "Recolher com duplo clique", "Duplo clique no nome recolhe e expande. Vale só para cercas em caixa, não para botões.", settings.DoubleClickRollUp, v => settings.DoubleClickRollUp = v);
-            Switch(page, "Modo privacidade", "Esconde o conteúdo até revelar. Se revelar ao passar o mouse (padrão), a cerca aberta mostra tudo; mude em Propriedades.", settings.Privacy, v => { if (v != settings.Privacy) manager.TogglePrivacy(); });
+            Switch(page, "Recolher com duplo clique", "Duplo clique no nome recolhe e expande. Vale só para cercas em caixa, não para botões.", settings.DoubleClickRollUp, v => settings.DoubleClickRollUp = v)
+                .IsEnabled = settings.Fences.Any(f => f.TabOf is null && !manager.IsButton(f));
+            Switch(page, "Modo privacidade", "Esconde nomes e ícones. Ao passar o mouse: no botão aparece só o item apontado; na caixa, a cerca toda. Outras opções em Aparência.", settings.Privacy, v => { if (v != settings.Privacy) manager.TogglePrivacy(); });
+            var privacy = new ComboBox { MinWidth = 180 };
+            foreach (var (text, value) in new[] { ("Desfoque suave", "blur"), ("Contorno", "line"), ("Bloco liso", "block"), ("Cadeado", "lock"), ("Invisível", "none") })
+                privacy.Items.Add(new ComboBoxItem { Content = text, Tag = value, IsSelected = value == settings.PrivacyStyle });
+            privacy.SelectionChanged += (_, _) => { settings.PrivacyStyle = (string)((ComboBoxItem)privacy.SelectedItem).Tag; manager.Restyle(); manager.Save(); };
+            Card(page, "Aparência da privacidade", "Como ficam os ícones escondidos.", privacy);
             Section(page, "Área de Trabalho");
             Switch(page, "Ocultar os ícones do Windows", "Evita ver cada ícone duas vezes.", settings.HideIcons, v => { settings.HideIcons = v; iconsChanged(); });
             Switch(page, "Esconder as cercas", "Duplo clique no papel de parede esconde e mostra.", settings.QuickHide, v =>
@@ -148,7 +154,11 @@ static class SettingsWindow
                 upright!.IsEnabled = v && settings.IconRow;
                 monitor.IsEnabled = v && settings.IconRow && monitor.Items.Count > 1;
             });
-            click = Switch(page, "Abrir só com clique", "Desligado, a cerca abre ao passar o mouse.", settings.IconClick, v => settings.IconClick = v);
+            click = Switch(page, "Abrir a cerca só com clique", "Desligado, a cerca abre ao passar o mouse.", settings.IconClick, v => settings.IconClick = v);
+            Switch(page, "Abrir aplicativos com um clique", "Vale para todas as cercas. Desligado, são dois cliques.", settings.Fences.Append(settings.Defaults).All(f => f.SingleClick), v =>
+            {
+                foreach (var fence in settings.Fences.Append(settings.Defaults)) fence.SingleClick = v;
+            });
             Section(page, "Posição");
             row = Switch(page, "Botões em linha", "Junta os botões numa fileira; arraste para mover todos. Desligado, cada um fica solto.", settings.IconRow, v => { settings.IconRow = v; manager.Restyle(); upright!.IsEnabled = v; monitor.IsEnabled = v && monitor.Items.Count > 1; });
             upright = Switch(page, "Linha na vertical", "Os botões em linha ficam um embaixo do outro.", settings.RowVertical, v => { settings.RowVertical = v; manager.Restyle(); });
@@ -225,12 +235,20 @@ static class SettingsWindow
         {
             var page = Page("Aparência");
             Note(page, "O que você mudar aqui vale na hora para todas as cercas e para as novas.");
-            Box(page, Dialogs.Appearance(settings.Defaults, manager.Restyle, () => settings.Fences)); // grava ao fechar a janela
+            var current = new Fence();
+            current.CopyStyle(settings.Fences.FirstOrDefault() ?? settings.Defaults);
+            Box(page, Dialogs.Appearance(current, manager.Restyle, () => settings.Fences.Append(settings.Defaults))); // grava ao fechar a janela
+            var columns = new ComboBox { MinWidth = 180, PlaceholderText = "Cada cerca tem a sua" };
+            var shared = settings.Fences.Select(f => f.Columns).Distinct().ToList();
+            for (var n = 0; n <= 12; n++)
+                columns.Items.Add(new ComboBoxItem { Content = n == 0 ? "Automático" : n == 1 ? "1 coluna" : $"{n} colunas", Tag = n, IsSelected = shared.Count == 1 && shared[0] == n });
+            columns.SelectionChanged += (_, _) => { if (columns.SelectedItem is ComboBoxItem item) manager.SetAllColumns((int)item.Tag); };
+            Card(page, "Colunas de ícones em todas as cercas", "Mexe na largura de cada uma para caber esse número de colunas. Uma cerca pode ter outro número em Propriedades.", columns);
             Button? apply = null;
             apply = Act(page, "Igualar tudo", "Copia todos estes ajustes para as cercas que você mudou uma a uma.", "Aplicar a todas", () =>
             {
                 apply!.Content = "Aplicado ✓";
-                foreach (var fence in settings.Fences) fence.CopyStyle(settings.Defaults);
+                foreach (var fence in settings.Fences.Append(settings.Defaults)) fence.CopyStyle(current);
                 manager.Restyle();
                 manager.Save();
             });
@@ -274,10 +292,14 @@ static class SettingsWindow
             Button? rules = null;
             rules = Act(page, "Itens que já existem", "Aplica as regras acima a todos.", "Aplicar regras", () =>
             {
-                rules!.Content = manager.RuleList.Count == 0 ? "Crie uma regra antes" : "Aplicado ✓";
+                var moved = 0;
                 foreach (var item in manager.Items.Values)
-                    if (Rules.Target(manager.RuleList, virtualFences, item.Key) is { } destination)
+                    if (Rules.Target(manager.RuleList, virtualFences, item.Key) is { } destination && !destination.Items.Contains(item.Key, StringComparer.OrdinalIgnoreCase))
+                    {
                         manager.Drop([item.Key], destination);
+                        moved++;
+                    }
+                rules!.Content = manager.RuleList.Count == 0 ? "Crie uma regra antes" : moved == 0 ? "Nada a mover" : $"Movidos: {moved} ✓";
             });
         }
 
@@ -299,7 +321,9 @@ static class SettingsWindow
             {
                 var box = new TextBox { Text = current, Width = 220 };
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, header);
-                box.LostFocus += (_, _) => { if (box.Text.Trim() != current) { current = box.Text.Trim(); set(current); manager.Save(); tray.RegisterHotkeys(settings); Keys(); } };
+                void Commit() { if (box.Text.Trim() != current) { current = box.Text.Trim(); set(current); manager.Save(); tray.RegisterHotkeys(settings); Keys(); } }
+                box.LostFocus += (_, _) => Commit();
+                box.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) Commit(); };
                 Card(page, header, "", box);
             }
             Section(page, "Atalhos de teclado");

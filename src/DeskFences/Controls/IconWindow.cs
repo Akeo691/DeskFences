@@ -25,7 +25,7 @@ sealed class IconWindow : Window
     readonly FenceManager manager;
     readonly Grid root = new();
     POINT start, origin;
-    bool pressed, moved;
+    bool pressed, moved, over;
     long lastClick;
 
     public IconWindow(FenceManager manager, Kind kind, string key = "")
@@ -106,6 +106,8 @@ sealed class IconWindow : Window
         ToolTipService.SetToolTip(root, name);
         _ = LoadIcon(image);
 
+        root.PointerEntered += (_, _) => { over = true; Paint(); };
+        root.PointerExited += (_, _) => { over = false; Paint(); };
         root.PointerPressed += (_, e) =>
         {
             if (!e.GetCurrentPoint(root).Properties.IsLeftButtonPressed) return;
@@ -183,6 +185,13 @@ sealed class IconWindow : Window
     {
         if (kind == Kind.Catcher) return;
         root.Background = new SolidColorBrush(root.ActualTheme == ElementTheme.Light ? Color.FromArgb(153, 243, 243, 243) : Color.FromArgb(153, 32, 32, 32));
+        if (kind == Kind.Loose)
+        {
+            // Item solto também respeita a privacidade: só aparece sob o mouse.
+            var secret = manager.Settings.Privacy && !over;
+            root.Children[0].Opacity = secret ? 0 : 1;
+            ToolTipService.SetToolTip(root, secret ? null : manager.Items.GetValueOrDefault(Key)?.Name);
+        }
         if (kind != Kind.Trash || root.Children.FirstOrDefault() is not FontIcon icon) return;
         root.CornerRadius = new CornerRadius(8);
         root.BorderThickness = new Thickness(1);

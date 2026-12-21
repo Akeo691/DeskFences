@@ -142,7 +142,7 @@ sealed class FenceWindow : Window
     // Na linha, o cabeçalho da cerca aberta cobre a faixa dos botões: passar por ele troca de cerca sem tocar nos itens.
     bool InRow => IsButton && manager.Settings.IconRow;
     public bool IsButton => manager.IsButton(Data);
-    int HeaderHeight => (int)((IsButton && Strip == 2 ? MiniSide + 24 : Math.Max(32, Data.FontSize + 18)) * Scale);
+    int HeaderHeight => (int)((IsButton && Strip == 2 ? MiniSide + 40 : Math.Max(32, Data.FontSize + 18)) * Scale);
     // Pelo modelo, não pela lista de janelas: o construtor roda antes de a janela entrar nela.
     List<Fence> Hosts => manager.Settings.Fences.Where(f => f.TabOf is null && manager.IsButton(f)).ToList();
     int Side => (int)(MiniSide * Scale);
@@ -195,10 +195,15 @@ sealed class FenceWindow : Window
         var under = IsButton && Strip == 2;
         title.VerticalAlignment = lens.VerticalAlignment = under ? VerticalAlignment.Bottom : VerticalAlignment.Center;
         tabs.VerticalAlignment = under ? VerticalAlignment.Bottom : VerticalAlignment.Stretch;
-        title.Margin = new(32, 0, 32, under ? 2 : 0);
+        title.Margin = new(32, 0, 32, under ? 8 : 0);
+        lens.Margin = new(0, 0, 6, under ? 8 : 0); // a faixa do cabeçalho dentro da caixa tem 36 px: nome e lupa ficam no meio dela
         // Margem em cada parte, não Padding na raiz: com Padding o XAML recortava o botão desenhado na faixa.
         var pad = mini ? default : RowPadding();
-        header.Margin = search.Margin = pad with { Top = 0, Bottom = 0 };
+        // Nome, abas e lupa se afastam da curva dos cantos (nos estilos Vidro e Círculo ela é bem maior que o Arredondamento).
+        var corner = IsButton ? manager.Settings.IconStyle switch { "glass" => 20, "circle" => 28, _ => Data.Radius } : Data.Radius;
+        var inset = corner * 0.6;
+        header.Margin = pad with { Top = 0, Bottom = 0, Left = pad.Left + inset, Right = pad.Right + inset };
+        search.Margin = pad with { Top = 0, Bottom = 0, Left = pad.Left + inset + 4, Right = pad.Right + inset + 4 };
         grid.Margin = pad with { Top = 0 };
         backdrop.Margin = under && !mini ? new(0, MiniSide + 4, 0, 0) : pad;
         if (mini || !IsButton)
@@ -230,6 +235,11 @@ sealed class FenceWindow : Window
         _ => !hovered,
     };
 
+    // No botão a cerca só fica aberta sob o mouse: revelar a cerca toda nunca esconderia nada, então revela só o item apontado.
+    bool Masked(Fence fence, string? key = null) =>
+        Private(fence) || (IsButton && fence.Reveal == "hover" && (manager.Settings.Privacy || fence.AlwaysPrivate) && (key is null || key != pointed));
+    string? pointed;
+
     bool AnyReveals(string reveal) => manager.Members(Data).Any(f => (manager.Settings.Privacy || f.AlwaysPrivate) && f.Reveal == reveal);
 
     public void DesktopChanged()
@@ -258,8 +268,17 @@ sealed class FenceWindow : Window
 
     // ---------- aparência ----------
 
+    /// <summary>Largura da cerca (px) que dá exatamente essas colunas (a conta de Layout.ContentHeight, com folga).</summary>
+    public int WidthFor(Fence fence, int columns) => (int)Math.Ceiling((columns * (fence.IconSize + 34 + fence.Spacing) + 20) * Scale);
+
+    void ApplyColumns()
+    {
+        if (!Tab.ListMode && Tab.Columns > 0) Data.Width = WidthFor(Tab, Tab.Columns);
+    }
+
     public void ApplyStyle()
     {
+        ApplyColumns();
         title.FontFamily = new FontFamily(Data.Font);
         title.FontSize = Data.FontSize;
         header.Height = HeaderHeight / Scale;
@@ -321,8 +340,10 @@ sealed class FenceWindow : Window
                 Tab = target;
                 Data.ActiveTab = target.Id;
                 CloseSearch();
+                ApplyColumns();
                 BuildHeader();
                 LoadItems();
+                Reposition();
                 manager.Save();
             };
             tab.RightTapped += (_, e) =>
@@ -349,7 +370,7 @@ sealed class FenceWindow : Window
         // Com cor própria, o texto acompanha a luminosidade dela; sem cor, vale o tema da cerca.
         var theme = custom is { } c ? (IsLight(c) ? ElementTheme.Light : ElementTheme.Dark)
             : Data.Theme switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
-        if (IsButton && !Mini && ButtonStyle.PanelTheme(manager.Settings.IconStyle) is { } forced && custom is null) theme = forced;
+        if (IsButton && !Mini && ButtonStyle.PanelTheme(manager.Settings.IconStyle) is { } forced && custom is null && Data.Theme == "auto") theme = forced;
         root.RequestedTheme = theme;
         var color = custom ?? ((theme == ElementTheme.Default ? root.ActualTheme : theme) == ElementTheme.Light ? Color.FromArgb(255, 243, 243, 243) : Color.FromArgb(255, 32, 32, 32));
         color.A = (byte)(Math.Clamp(Data.Opacity, 0.05, 1) * 255); // nunca 0: não receberia cliques
@@ -369,7 +390,7 @@ sealed class FenceWindow : Window
         (backdrop.Background, backdrop.BorderBrush, backdrop.BorderThickness, backdrop.CornerRadius) = (fill, line, thickness, radius);
         (tile.Background, tile.BorderBrush, tile.BorderThickness, tile.CornerRadius) = (open ? fill : null, line, open ? thickness : default, radius);
         if (IsButton) ButtonStyle.Apply(open ? tile : root, badge, manager.Settings.IconStyle, manager.Settings.IconColor, Hosts.IndexOf(Data));
-        if (open) ButtonStyle.ApplyPanel(backdrop, manager.Settings.IconStyle, manager.Settings.IconColor, Hosts.IndexOf(Data), color.A, custom is not null);
+        if (open) ButtonStyle.ApplyPanel(backdrop, manager.Settings.IconStyle, manager.Settings.IconColor, Hosts.IndexOf(Data), color.A, custom is not null || (Data.Theme != "auto" && ButtonStyle.PanelTheme(manager.Settings.IconStyle) is { } own && own != theme));
         var faded = Math.Clamp(manager.Settings.IconOpacity, 0.2, 1);
         root.Opacity = IsButton && !open ? faded : 1;
         tile.Opacity = open ? faded : 1;
@@ -394,11 +415,23 @@ sealed class FenceWindow : Window
             {
                 Reposition();
                 if (hovered) manager.LowerOthers(this); // as cercas nunca sobem: as outras descem
-                else FenceHost.Repaint(Hwnd, 300); // ao voltar a ser botão também pode ficar vazio
+                else _ = RepaintClosed(); // ao voltar a ser botão também pode ficar vazio
             });
         }
         else if (Data.RolledUp && search.Visibility != Visibility.Visible) SetHeight(TargetHeight(), animate: true);
+        // Fechar com o mouse sobre um item não dispara a saída dele: sem isto ficaria revelado na próxima abertura.
+        if (!value && pointed is not null) (pointed, shown) = (null, "");
         if (AnyReveals("hover")) { BuildHeader(); LoadItems(); }
+    }
+
+    // O empurrão de 1 px só serve ao botão fechado: com a cerca aberta de novo ele a faria tremer (passar por vários botões enfileirava vários).
+    // Com o mouse parado sobre o botão, o empurrão dispara entrar/sair do ponteiro, que agenda outro empurrão: a tremida não parava. Só empurra com o mouse fora.
+    async Task RepaintClosed()
+    {
+        await Task.Delay(300);
+        GetCursorPos(out var p);
+        var f = Frame;
+        if (!hovered && !(p.X >= f.X && p.X < f.Right && p.Y >= f.Y && p.Y < f.Bottom)) FenceHost.Repaint(Hwnd, 0);
     }
 
     /// <summary>Fecha o que ficou aberto longe do mouse. A cerca de onde sai o arraste fica aberta até soltar.</summary>
@@ -496,7 +529,7 @@ sealed class FenceWindow : Window
     public void LoadItems()
     {
         var list = manager.ItemsOf(Tab);
-        var state = $"{Tab.Id}|{Tab.IconSize}|{Tab.Spacing}|{Tab.HideOverlays}|{Private(Tab) && Tab.MaskNames}{Private(Tab) && Tab.MaskIcons}|{Scale}|{(Tab.ListMode ? Data.Width : 0)}|" + string.Join('|', list.Select(i => i.Key + i.Name));
+        var state = $"{Tab.Id}|{Tab.IconSize}|{Tab.Spacing}|{Tab.HideOverlays}|{Masked(Tab) && Tab.MaskNames}{Masked(Tab) && Tab.MaskIcons}{manager.Settings.PrivacyStyle}|{Scale}|{(Tab.ListMode ? Data.Width : 0)}|" + string.Join('|', list.Select(i => i.Key + i.Name));
         if (state == shown) return;
         shown = state;
         items = list;
@@ -517,30 +550,56 @@ sealed class FenceWindow : Window
         var item = (DesktopItem)args.Item;
         if (panel.Children.Count == 0 && panel.Tag is null) Hook(panel);
         panel.Tag = item.Key;
+        Fill(panel, item);
+    }
+
+    void Fill(StackPanel panel, DesktopItem item)
+    {
         panel.Children.Clear();
 
         var list = Tab.ListMode;
         var size = list ? 20 : Tab.IconSize;
-        var hideName = Private(Tab) && Tab.MaskNames;
+        var hideName = Masked(Tab, item.Key) && Tab.MaskNames;
         panel.Orientation = list ? Orientation.Horizontal : Orientation.Vertical;
         panel.Spacing = list ? 8 : 4;
         panel.Width = list ? Math.Max(120, Data.Width / Scale - 36) : size + 34; // lista: um item por linha
         panel.Height = list ? 28 : size + 40;
         panel.Margin = new Thickness(list ? 1 : Tab.Spacing / 2.0);
         var image = new Image { Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center };
-        panel.Children.Add(image);
+        var style = manager.Settings.PrivacyStyle;
+        var cover = style != "blur" && Masked(Tab, item.Key) && Tab.MaskIcons;
+        panel.Children.Add(cover ? Cover(style, size) : image);
         panel.Children.Add(hideName
-            ? new Border { Height = 8, Width = list ? 90 : size, CornerRadius = new(4), Background = new SolidColorBrush(Color.FromArgb(70, 128, 128, 128)) }
+            ? new Border { Height = 6, Width = list ? 80 : size * 0.7, CornerRadius = new(3), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Background = new SolidColorBrush(Color.FromArgb((byte)(style == "none" ? 0 : 60), 128, 128, 128)) }
             : new TextBlock { Text = item.Name, FontSize = 12, Width = list ? panel.Width - size - 12 : double.NaN, MaxLines = list ? 1 : 2, TextWrapping = list ? TextWrapping.NoWrap : TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, TextAlignment = list ? TextAlignment.Left : TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
         ToolTipService.SetToolTip(panel, hideName ? null : item.Name);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(panel, hideName ? "Item oculto" : item.Name);
-        _ = LoadIcon(panel, image, item.Key, (int)(size * Scale));
+        if (!cover) _ = LoadIcon(panel, image, item.Key, (int)(size * Scale));
+    }
+
+    /// <summary>O que fica no lugar do ícone escondido, nos estilos sem desfoque.</summary>
+    static Border Cover(string style, int size)
+    {
+        var tile = new Border { Width = size, Height = size, CornerRadius = new(size / 4.0), VerticalAlignment = VerticalAlignment.Center };
+        SolidColorBrush Gray(byte alpha) => new(Color.FromArgb(alpha, 128, 128, 128));
+        if (style == "line") (tile.BorderBrush, tile.BorderThickness) = (Gray(150), new(1.5));
+        else if (style is "block" or "lock") tile.Background = Gray((byte)(style == "block" ? 80 : 40));
+        if (style == "lock") tile.Child = new FontIcon { Glyph = "\uE72E", FontSize = size * 0.42, Opacity = 0.6 };
+        return tile;
     }
 
     void Hook(StackPanel panel)
     {
         panel.Tag = "";
         string Key() => (string)panel.Tag;
+        void Point(string? key)
+        {
+            if (!IsButton || Tab.Reveal != "hover" || !(manager.Settings.Privacy || Tab.AlwaysPrivate)) return;
+            pointed = key;
+            if (items.FirstOrDefault(i => i.Key == Key()) is { } item) Fill(panel, item);
+        }
+        panel.PointerEntered += (_, _) => Point(Key());
+        panel.PointerExited += (_, _) => Point(null);
         panel.DoubleTapped += (_, _) => { if (!Tab.SingleClick) manager.Open(Key(), Hwnd); };
         panel.Tapped += (_, _) => { if (Tab.SingleClick) manager.Open(Key(), Hwnd); };
         panel.RightTapped += (_, e) =>
@@ -583,7 +642,7 @@ sealed class FenceWindow : Window
 
     async Task LoadIcon(StackPanel panel, Image image, string key, int pixels)
     {
-        var masked = Private(Tab) && Tab.MaskIcons;
+        var masked = Masked(Tab, key) && Tab.MaskIcons;
         if (await IconLoader.Get(key, pixels, !Tab.HideOverlays) is not { } icon || (string)panel.Tag != key) return;
         if (masked) icon = IconLoader.Blur(icon);
         if (!bitmaps.TryGetValue(icon, out var bitmap))
@@ -767,6 +826,7 @@ sealed class FenceWindow : Window
             (fence.Data.X, fence.Data.Y, fence.Data.Width) = (box.X, box.Y, box.W);
             if (!fence.Data.RolledUp && !manager.Settings.AutoSize) fence.Data.Height = box.H;
         }
+        if ((edges & 5) != 0) Tab.Columns = 0; // largura mexida à mão: volta a valer a largura
         manager.Moved();
         if (edges != 0) { LoadItems(); Reposition(); } // a largura muda as linhas
     }

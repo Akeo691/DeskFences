@@ -55,7 +55,7 @@ static class IconLoader
     /// <summary>Desfoque em caixa (duas passadas), sem dependência gráfica.</summary>
     static IconPixels BoxBlur(IconPixels image)
     {
-        int w = image.Width, h = image.Height, radius = Math.Max(3, w / 7);
+        int w = image.Width, h = image.Height, radius = Math.Max(3, w / 5);
         var source = (byte[])image.Pixels.Clone();
         var target = new byte[source.Length];
         for (var pass = 0; pass < 4; pass++)
@@ -78,6 +78,15 @@ static class IconLoader
                     }
             (source, target) = (target, source);
         }
+        // Some suavemente nas bordas: sem isto o borrão vira um quadrado. Alfa pré-multiplicado: os 4 canais juntos.
+        for (var y = 0; y < h; y++)
+            for (var x = 0; x < w; x++)
+            {
+                double dx = (x + 0.5) / w - 0.5, dy = (y + 0.5) / h - 0.5;
+                var t = Math.Clamp((0.5 - Math.Sqrt(dx * dx + dy * dy)) / 0.25, 0, 1);
+                var fade = t * t * (3 - 2 * t);
+                for (var c = 0; c < 4; c++) source[(y * w + x) * 4 + c] = (byte)(source[(y * w + x) * 4 + c] * fade);
+            }
         return new(w, h, source);
     }
 

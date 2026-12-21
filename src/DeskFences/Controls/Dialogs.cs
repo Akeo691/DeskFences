@@ -63,7 +63,7 @@ static class Dialogs
         ("Senhas e chaves", "\uE8D7"), ("Computador", "\uE7F4"), ("Celular", "\uE8EA"), ("Cozinha", "\uED56"),
     ];
 
-    public static void Properties(Fence fence, Action changed, Action closed)
+    public static void Properties(Fence fence, Action changed, Action closed, Action<Fence, int> setColumns)
     {
         var name = new TextBox { Header = "Nome", Text = fence.Title };
         name.TextChanged += (_, _) => { fence.Title = name.Text; changed(); };
@@ -80,7 +80,12 @@ static class Dialogs
         }
         icon.SelectionChanged += (_, _) => { fence.Icon = (string?)((ComboBoxItem)icon.SelectedItem).Tag; changed(); };
         panel.Children.Insert(1, icon);
-        if (fence.Folder is not null) panel.Children.Insert(2, new TextBlock { Text = "Portal de: " + fence.Folder, TextWrapping = TextWrapping.Wrap });
+        var columns = new ComboBox { Header = "Colunas de ícones", HorizontalAlignment = HorizontalAlignment.Stretch };
+        for (var n = 0; n <= 12; n++)
+            columns.Items.Add(new ComboBoxItem { Content = n == 0 ? "Automático (pela largura da cerca)" : n == 1 ? "1 coluna" : $"{n} colunas", Tag = n, IsSelected = fence.Columns == n });
+        columns.SelectionChanged += (_, _) => setColumns(fence, (int)((ComboBoxItem)columns.SelectedItem).Tag);
+        panel.Children.Insert(2, columns);
+        if (fence.Folder is not null) panel.Children.Insert(3, new TextBlock { Text = "Portal de: " + fence.Folder, TextWrapping = TextWrapping.Wrap });
         Show($"Propriedades: {fence.Title}", new ScrollViewer { Content = panel }, 440, 900).Closed += (_, _) => closed();
     }
 

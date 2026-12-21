@@ -7,6 +7,8 @@ sealed class Settings
     public bool QuickHide { get; set; } = true;
     public bool MiddleClickPalette { get; set; } = true;
     public bool Privacy { get; set; }
+    /// <summary>Como o ícone escondido aparece: blur, line, block, lock ou none.</summary>
+    public string PrivacyStyle { get; set; } = "blur";
     /// <summary>A altura da cerca acompanha a quantidade de ícones.</summary>
     public bool AutoSize { get; set; } = true;
     /// <summary>Duplo clique no título recolhe e expande a cerca.</summary>
@@ -95,6 +97,8 @@ sealed class Fence
     public string Theme { get; set; } = "auto";
     /// <summary>Desenho do botão (Segoe Fluent Icons); nulo = o do tipo da cerca.</summary>
     public string? Icon { get; set; }
+    /// <summary>Colunas de ícones da cerca; 0 = a largura dela decide.</summary>
+    public int Columns { get; set; }
 
     public void CopyStyle(Fence from) =>
         (Color, TitleColor, Opacity, Font, FontSize, Radius, TitleMode, IconSize, Spacing, SingleClick, HideOverlays, AlwaysPrivate, MaskTitle, MaskNames, MaskIcons, ListMode, Reveal, Theme) =
