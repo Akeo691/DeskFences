@@ -38,6 +38,9 @@ sealed class TransparentBackdrop : SystemBackdrop
         target.SystemBackdrop = Compositor.CreateColorBrush(default);
     }
 
+    // A versão da base lança "Parâmetro incorreto" (tema ou ajuste do Windows mudou) e derrubava o app.
+    protected override void OnDefaultSystemBackdropConfigurationChanged(ICompositionSupportsSystemBackdrop target, XamlRoot xamlRoot) { }
+
     protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop target)
     {
         target.SystemBackdrop = null;

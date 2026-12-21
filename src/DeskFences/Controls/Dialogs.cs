@@ -85,9 +85,16 @@ static class Dialogs
     }
 
     /// <summary>Controles de aparência, usados pela cerca e pelos padrões das cercas novas.</summary>
-    public static StackPanel Appearance(Fence fence, Action changed)
+    public static StackPanel Appearance(Fence fence, Action changed, Func<IEnumerable<Fence>>? also = null)
     {
         var panel = new StackPanel { Spacing = 12 };
+
+        // Cada mudança vale para a cerca mostrada e, se houver, para as outras (só o que foi mexido).
+        void Set(Action<Fence> apply)
+        {
+            apply(fence);
+            foreach (var other in also?.Invoke() ?? []) apply(other);
+        }
 
         T Add<T>(T control) where T : UIElement { panel.Children.Add(control); return control; }
         void Section(string text) => Add(new TextBlock { Text = text, FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new(0, 12, 0, 0) });
@@ -124,29 +131,29 @@ static class Dialogs
         }
 
         Section("Título");
-        Choice("Título", [("Sempre visível", "always"), ("Só ao passar o mouse", "hover"), ("Oculto", "hidden")], fence.TitleMode, v => fence.TitleMode = (string)v);
-        Choice("Fonte do título", new[] { "Segoe UI Variable", "Segoe UI", "Bahnschrift", "Consolas", "Georgia" }.Select(f => (f, (object)f)).ToArray(), fence.Font, v => fence.Font = (string)v);
-        Range("Tamanho da fonte", 10, 24, 1, fence.FontSize, v => fence.FontSize = v);
+        Choice("Título", [("Sempre visível", "always"), ("Só ao passar o mouse", "hover"), ("Oculto", "hidden")], fence.TitleMode, v => Set(f => f.TitleMode = (string)v));
+        Choice("Fonte do título", new[] { "Segoe UI Variable", "Segoe UI", "Bahnschrift", "Consolas", "Georgia" }.Select(f => (f, (object)f)).ToArray(), fence.Font, v => Set(f => f.Font = (string)v));
+        Range("Tamanho da fonte", 10, 24, 1, fence.FontSize, v => Set(f => f.FontSize = v));
         Section("Tamanhos");
-        Choice("Tamanho dos ícones", [("Pequeno (32)", 32), ("Médio (48)", 48), ("Grande (64)", 64), ("Muito grande (96)", 96)], fence.IconSize, v => fence.IconSize = (int)v);
-        Range("Espaço entre ícones", 0, 32, 2, fence.Spacing, v => fence.Spacing = (int)v);
+        Choice("Tamanho dos ícones", [("Pequeno (32)", 32), ("Médio (48)", 48), ("Grande (64)", 64), ("Muito grande (96)", 96)], fence.IconSize, v => Set(f => f.IconSize = (int)v));
+        Range("Espaço entre ícones", 0, 32, 2, fence.Spacing, v => Set(f => f.Spacing = (int)v));
         Section("Cores");
-        Choice("Tema da cerca (sem cor própria)", [("Automático (segue o Windows)", "auto"), ("Claro", "light"), ("Escuro", "dark")], fence.Theme, v => fence.Theme = (string)v);
-        Colour("Cor de fundo", fence.Color, v => fence.Color = v);
-        Colour("Cor do título", fence.TitleColor, v => fence.TitleColor = v);
-        Range("Opacidade do fundo", 0.05, 1, 0.05, fence.Opacity, v => fence.Opacity = v);
+        Choice("Tema da cerca (sem cor própria)", [("Automático (segue o Windows)", "auto"), ("Claro", "light"), ("Escuro", "dark")], fence.Theme, v => Set(f => f.Theme = (string)v));
+        Colour("Cor de fundo", fence.Color, v => Set(f => f.Color = v));
+        Colour("Cor do título", fence.TitleColor, v => Set(f => f.TitleColor = v));
+        Range("Opacidade do fundo", 0.05, 1, 0.05, fence.Opacity, v => Set(f => f.Opacity = v));
         Section("Formato");
-        Range("Arredondamento dos cantos", 0, 24, 1, fence.Radius, v => fence.Radius = (int)v);
-        Switch("Mostrar como lista", fence.ListMode, v => fence.ListMode = v);
+        Range("Arredondamento dos cantos", 0, 24, 1, fence.Radius, v => Set(f => f.Radius = (int)v));
+        Switch("Mostrar como lista", fence.ListMode, v => Set(f => f.ListMode = v));
         Section("Comportamento");
-        Switch("Abrir com um clique", fence.SingleClick, v => fence.SingleClick = v);
-        Switch("Ocultar setas de atalho e selos do OneDrive", fence.HideOverlays, v => fence.HideOverlays = v);
+        Switch("Abrir com um clique", fence.SingleClick, v => Set(f => f.SingleClick = v));
+        Switch("Ocultar setas de atalho e selos do OneDrive", fence.HideOverlays, v => Set(f => f.HideOverlays = v));
         Section("Privacidade");
-        Switch("Privacidade sempre nesta cerca", fence.AlwaysPrivate, v => fence.AlwaysPrivate = v);
-        Choice("Na privacidade, revelar", [("Ao passar o mouse", "hover"), ("Quando a Área de Trabalho está ativa", "desktop"), ("Nunca", "never")], fence.Reveal, v => fence.Reveal = (string)v);
-        Switch("Na privacidade, esconder o título", fence.MaskTitle, v => fence.MaskTitle = v);
-        Switch("Na privacidade, esconder os nomes", fence.MaskNames, v => fence.MaskNames = v);
-        Switch("Na privacidade, desfocar os ícones", fence.MaskIcons, v => fence.MaskIcons = v);
+        Switch("Privacidade sempre nesta cerca", fence.AlwaysPrivate, v => Set(f => f.AlwaysPrivate = v));
+        Choice("Na privacidade, revelar", [("Ao passar o mouse", "hover"), ("Quando a Área de Trabalho está ativa", "desktop"), ("Nunca", "never")], fence.Reveal, v => Set(f => f.Reveal = (string)v));
+        Switch("Na privacidade, esconder o título", fence.MaskTitle, v => Set(f => f.MaskTitle = v));
+        Switch("Na privacidade, esconder os nomes", fence.MaskNames, v => Set(f => f.MaskNames = v));
+        Switch("Na privacidade, desfocar os ícones", fence.MaskIcons, v => Set(f => f.MaskIcons = v));
         return panel;
     }
 }

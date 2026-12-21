@@ -100,15 +100,18 @@ static class SettingsWindow
             var page = Page("Geral");
             Section(page, "Cercas");
             Switch(page, "Ajuste automático", "O tamanho da cerca acompanha a quantidade de ícones.", settings.AutoSize, v => { settings.AutoSize = v; manager.Restyle(); });
-            Switch(page, "Recolher com duplo clique", "Duplo clique no nome da cerca recolhe e expande.", settings.DoubleClickRollUp, v => settings.DoubleClickRollUp = v);
-            Switch(page, "Modo privacidade", "Esconde o conteúdo; cada cerca define quando revelar.", settings.Privacy, v => { if (v != settings.Privacy) manager.TogglePrivacy(); });
+            Switch(page, "Recolher com duplo clique", "Duplo clique no nome recolhe e expande. Vale só para cercas em caixa, não para botões.", settings.DoubleClickRollUp, v => settings.DoubleClickRollUp = v);
+            Switch(page, "Modo privacidade", "Esconde o conteúdo até revelar. Se revelar ao passar o mouse (padrão), a cerca aberta mostra tudo; mude em Propriedades.", settings.Privacy, v => { if (v != settings.Privacy) manager.TogglePrivacy(); });
             Section(page, "Área de Trabalho");
             Switch(page, "Ocultar os ícones do Windows", "Evita ver cada ícone duas vezes.", settings.HideIcons, v => { settings.HideIcons = v; iconsChanged(); });
-            Switch(page, "Esconder as cercas", "Duplo clique no papel de parede esconde e mostra.", settings.QuickHide, v => settings.QuickHide = v);
+            Switch(page, "Esconder as cercas", "Duplo clique no papel de parede esconde e mostra.", settings.QuickHide, v =>
+            {
+                settings.QuickHide = v;
+                if (!v && manager.Hidden) manager.ToggleHidden(); // senão ficariam escondidas sem o duplo clique
+            });
             Switch(page, "Busca rápida", "Clique do meio no papel de parede abre a busca.", settings.MiddleClickPalette, v => settings.MiddleClickPalette = v);
             Section(page, "Sistema");
-            using (var run = Registry.CurrentUser.OpenSubKey(RunKey))
-                Switch(page, "Iniciar com o Windows", "", run?.GetValue("DeskFences") is not null, SetStartup);
+            Switch(page, "Iniciar com o Windows", "", StartsWithWindows(), SetStartup);
             Switch(page, "Procurar atualizações ao abrir", "Consulta o GitHub cerca de 15 segundos depois de abrir.", settings.CheckUpdates, v => settings.CheckUpdates = v);
             Section(page, "Atualizações e arquivos");
             Button? check = null;
@@ -141,14 +144,16 @@ static class SettingsWindow
             Switch(page, "Cercas como botões", "Cada cerca vira um botão pequeno.", settings.IconMode, v =>
             {
                 manager.SetIconMode(v);
-                row!.IsEnabled = upright!.IsEnabled = click!.IsEnabled = v;
+                row!.IsEnabled = click!.IsEnabled = v;
+                upright!.IsEnabled = v && settings.IconRow;
                 monitor.IsEnabled = v && settings.IconRow && monitor.Items.Count > 1;
             });
             click = Switch(page, "Abrir só com clique", "Desligado, a cerca abre ao passar o mouse.", settings.IconClick, v => settings.IconClick = v);
             Section(page, "Posição");
-            row = Switch(page, "Botões em linha", "Junta os botões numa fileira; arraste para mover todos. Desligado, cada um fica solto.", settings.IconRow, v => { settings.IconRow = v; manager.Restyle(); monitor.IsEnabled = v && monitor.Items.Count > 1; });
+            row = Switch(page, "Botões em linha", "Junta os botões numa fileira; arraste para mover todos. Desligado, cada um fica solto.", settings.IconRow, v => { settings.IconRow = v; manager.Restyle(); upright!.IsEnabled = v; monitor.IsEnabled = v && monitor.Items.Count > 1; });
             upright = Switch(page, "Linha na vertical", "Os botões em linha ficam um embaixo do outro.", settings.RowVertical, v => { settings.RowVertical = v; manager.Restyle(); });
-            row.IsEnabled = upright.IsEnabled = click.IsEnabled = settings.IconMode;
+            row.IsEnabled = click.IsEnabled = settings.IconMode;
+            upright.IsEnabled = settings.IconMode && settings.IconRow;
             var areas = FenceManager.Areas(); // o principal vem primeiro
             for (var i = 0; i < areas.Count; i++)
             {
@@ -161,11 +166,13 @@ static class SettingsWindow
             Card(page, "Monitor", "Onde fica a linha de botões. Também dá para arrastar a linha até lá.", monitor);
             Section(page, "Formato");
             var style = new ComboBox { MinWidth = 180 };
+            var colour = new ComboBox { MinWidth = 180 };
+            bool Coloured() => settings.IconStyle is "color" or "accent";
             foreach (var (text, value) in ButtonStyle.All) style.Items.Add(new ComboBoxItem { Content = text, Tag = value, IsSelected = value == settings.IconStyle });
-            style.SelectionChanged += (_, _) => { settings.IconStyle = (string)((ComboBoxItem)style.SelectedItem).Tag; manager.Restyle(); manager.Save(); };
+            style.SelectionChanged += (_, _) => { settings.IconStyle = (string)((ComboBoxItem)style.SelectedItem).Tag; colour.IsEnabled = Coloured(); manager.Restyle(); manager.Save(); };
             Card(page, "Estilo dos botões", "Vale para todos os botões.", style);
             Section(page, "Cores");
-            var colour = new ComboBox { MinWidth = 180 };
+            colour.IsEnabled = Coloured();
             foreach (var (text, value) in ButtonStyle.Colours) colour.Items.Add(new ComboBoxItem { Content = text, Tag = value, IsSelected = value == settings.IconColor });
             colour.SelectionChanged += (_, _) => { settings.IconColor = (string)((ComboBoxItem)colour.SelectedItem).Tag; ButtonStyle.Forget(); manager.Restyle(); manager.Save(); };
             Card(page, "Cor dos botões coloridos", "Vale para Fundo colorido e Desenho colorido.", colour);
@@ -199,6 +206,7 @@ static class SettingsWindow
                 edit.Click += (_, _) => manager.Properties(fence);
                 var delete = new Button { Content = "Excluir" };
                 delete.Click += (_, _) => { manager.Delete(fence); Fences(); };
+                delete.IsEnabled = fence.Folder is not null || settings.Fences.Count(f => f.Folder is null) > 1; // a última guarda os itens
                 var controls = new List<FrameworkElement> { edit, delete };
                 if (fence.TabOf is null)
                 {
@@ -216,10 +224,10 @@ static class SettingsWindow
         void Appearance()
         {
             var page = Page("Aparência");
-            Note(page, "Padrão das cercas novas. Para mudar as que já existem, use o botão abaixo.");
-            Box(page, Dialogs.Appearance(settings.Defaults, manager.Save));
+            Note(page, "O que você mudar aqui vale na hora para todas as cercas e para as novas.");
+            Box(page, Dialogs.Appearance(settings.Defaults, manager.Restyle, () => settings.Fences)); // grava ao fechar a janela
             Button? apply = null;
-            apply = Act(page, "Cercas existentes", "Copia este padrão para todas.", "Aplicar a todas", () =>
+            apply = Act(page, "Igualar tudo", "Copia todos estes ajustes para as cercas que você mudou uma a uma.", "Aplicar a todas", () =>
             {
                 apply!.Content = "Aplicado ✓";
                 foreach (var fence in settings.Fences) fence.CopyStyle(settings.Defaults);
@@ -263,8 +271,10 @@ static class SettingsWindow
                 SettingsStore.SaveRules(manager.RuleList);
                 Organize();
             });
-            Act(page, "Itens que já existem", "Aplica as regras acima a todos.", "Aplicar regras", () =>
+            Button? rules = null;
+            rules = Act(page, "Itens que já existem", "Aplica as regras acima a todos.", "Aplicar regras", () =>
             {
+                rules!.Content = manager.RuleList.Count == 0 ? "Crie uma regra antes" : "Aplicado ✓";
                 foreach (var item in manager.Items.Values)
                     if (Rules.Target(manager.RuleList, virtualFences, item.Key) is { } destination)
                         manager.Drop([item.Key], destination);
@@ -277,7 +287,9 @@ static class SettingsWindow
             Note(page, $"O layout é guardado por resolução. Se um jogo mudar a resolução, nada é movido e tudo volta ao voltar. Resolução do layout atual: {settings.Resolution}.");
             Button? save = null;
             save = Act(page, "Salvar o layout atual", "Guarda onde está cada cerca.", "Salvar", () => { manager.SaveSnapshot(); save!.Content = "Salvo ✓"; });
-            Act(page, "Restaurar o layout salvo", "Volta as cercas para onde estavam ao salvar.", "Restaurar", manager.RestoreSnapshot);
+            Button? restore = null;
+            restore = Act(page, "Restaurar o layout salvo", "Volta as cercas e a linha de botões para onde estavam ao salvar.", "Restaurar",
+                () => restore!.Content = manager.RestoreSnapshot() ? "Restaurado ✓" : "Nada salvo ainda");
         }
 
         void Keys()
@@ -311,6 +323,18 @@ static class SettingsWindow
         nav.Loaded += (_, _) => nav.SelectedItem = nav.MenuItems[0]; // antes de carregar, lança "Elemento não encontrado"
 
         window = Dialogs.Show("DeskFences", nav, 980, 720);
+        // A bandeja e os atalhos também mudam opções: ao voltar para a janela, redesenha a aba se algo mudou.
+        string State() => $"{settings.Privacy}{settings.IconMode}{settings.IconRow}" + string.Concat(settings.Fences.Select(f => f.Id + f.AsBox));
+        var seen = State();
+        window.Activated += (_, e) =>
+        {
+            if (e.WindowActivationState == WindowActivationState.Deactivated) seen = State();
+            else if (seen != State() && nav.SelectedItem is NavigationViewItem item)
+            {
+                seen = State();
+                ((Action)item.Tag)();
+            }
+        };
         window.Closed += (_, _) => { window = null; manager.Save(); };
     }
 
@@ -338,8 +362,20 @@ static class SettingsWindow
         cancel.Click += (_, _) => preview.Close();
     }
 
+    // O Gerenciador de Tarefas desativa a inicialização aqui, sem apagar a entrada em Run.
+    const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+    static bool StartsWithWindows()
+    {
+        using var run = Registry.CurrentUser.OpenSubKey(RunKey);
+        using var approved = Registry.CurrentUser.OpenSubKey(ApprovedKey);
+        return run?.GetValue("DeskFences") is not null && !(approved?.GetValue("DeskFences") is byte[] { Length: > 0 } state && (state[0] & 1) == 1);
+    }
+
     static void SetStartup(bool on)
     {
+        using (var approved = Registry.CurrentUser.OpenSubKey(ApprovedKey, writable: true))
+            approved?.DeleteValue("DeskFences", false);
         using var run = Registry.CurrentUser.CreateSubKey(RunKey);
         if (on) run.SetValue("DeskFences", $"\"{Environment.ProcessPath}\"");
         else run.DeleteValue("DeskFences", false);

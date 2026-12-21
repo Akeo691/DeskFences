@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.UI;
@@ -86,6 +87,7 @@ sealed class FenceWindow : Window
         container.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, 0.0));
         container.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(0)));
         grid.ItemContainerStyle = container;
+        grid.ItemContainerTransitions = new TransitionCollection(); // sem os ícones deslizarem a cada abertura
         // Modelo + ContainerContentChanging: portais grandes só criam o que está na tela.
         grid.ItemTemplate = (DataTemplate)XamlReader.Load("<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><StackPanel Spacing='4' Background='Transparent'/></DataTemplate>");
         grid.ContainerContentChanging += OnContent;
@@ -139,7 +141,7 @@ sealed class FenceWindow : Window
     double Scale => GetDpiForWindow(Hwnd) / 96.0;
     // Na linha, o cabeçalho da cerca aberta cobre a faixa dos botões: passar por ele troca de cerca sem tocar nos itens.
     bool InRow => IsButton && manager.Settings.IconRow;
-    bool IsButton => manager.IsButton(Data);
+    public bool IsButton => manager.IsButton(Data);
     int HeaderHeight => (int)((IsButton && Strip == 2 ? MiniSide + 24 : Math.Max(32, Data.FontSize + 18)) * Scale);
     // Pelo modelo, não pela lista de janelas: o construtor roda antes de a janela entrar nela.
     List<Fence> Hosts => manager.Settings.Fences.Where(f => f.TabOf is null && manager.IsButton(f)).ToList();
@@ -186,6 +188,9 @@ sealed class FenceWindow : Window
         backdrop.Visibility = IsButton && !mini ? Visibility.Visible : Visibility.Collapsed;
         header.Visibility = grid.Visibility = mini ? Visibility.Collapsed : Visibility.Visible;
         badge.Glyph = Glyph(Data);
+        // Botão com tamanho fixo: o empurrão de 1 px do Repaint redesenha sem mexer no desenho.
+        root.Width = root.Height = mini ? MiniSide : double.NaN;
+        (root.HorizontalAlignment, root.VerticalAlignment) = mini ? (HorizontalAlignment.Left, VerticalAlignment.Top) : (HorizontalAlignment.Stretch, VerticalAlignment.Stretch);
         // Na linha os botões ficam por cima do alto da cerca: nome, abas e lupa descem para baixo deles.
         var under = IsButton && Strip == 2;
         title.VerticalAlignment = lens.VerticalAlignment = under ? VerticalAlignment.Bottom : VerticalAlignment.Center;
@@ -248,7 +253,7 @@ sealed class FenceWindow : Window
     public bool Selected
     {
         get => selected;
-        set { selected = value; ApplyColors(); }
+        set { if (selected == value) return; selected = value; ApplyColors(); } // o laço chama a cada movimento do mouse
     }
 
     // ---------- aparência ----------
@@ -428,6 +433,9 @@ sealed class FenceWindow : Window
         SetHeight(TargetHeight(), animate: true);
     }
 
+    static readonly Windows.UI.ViewManagement.UISettings ui = new();
+    static bool Animations => ui.AnimationsEnabled; // segue o Windows
+
     void StopAnimation()
     {
         if (animation is null) return;
@@ -441,15 +449,15 @@ sealed class FenceWindow : Window
         StopAnimation();
         var from = height;
         height = target;
-        if (!animate || from == target)
+        if (!animate || !Animations || from == target)
         {
             SetWindowPos(Hwnd, 0, 0, 0, Frame.W, target, 0x16); // NOMOVE | NOZORDER | NOACTIVATE
             return;
         }
-        var start = Environment.TickCount64;
+        var clock = System.Diagnostics.Stopwatch.StartNew(); // TickCount anda em saltos de 16 ms: engasgava
         animation = (_, _) =>
         {
-            var t = Math.Min(1, (Environment.TickCount64 - start) / 140.0);
+            var t = Math.Min(1, clock.Elapsed.TotalMilliseconds / 140);
             SetWindowPos(Hwnd, 0, 0, 0, Frame.W, from + (int)((target - from) * (1 - (1 - t) * (1 - t))), 0x16);
             if (t >= 1) StopAnimation();
         };
@@ -716,7 +724,11 @@ sealed class FenceWindow : Window
         var moved = Layout.SnapMove(dragStart with { X = dragStart.X + dx, Y = dragStart.Y + dy }, others, areas);
         var batch = BeginDeferWindowPos(dragging.Count);
         foreach (var (fence, start) in dragging)
-            batch = DeferWindowPos(batch, fence.Hwnd, 0, start.X + moved.X - dragStart.X, start.Y + moved.Y - dragStart.Y, 0, 0, 0x15);
+        {
+            // Nada sai da tela: fora dela não daria para pegar de volta.
+            var at = manager.Visible(start with { X = start.X + moved.X - dragStart.X, Y = start.Y + moved.Y - dragStart.Y });
+            batch = DeferWindowPos(batch, fence.Hwnd, 0, at.X, at.Y, 0, 0, 0x15);
+        }
         EndDeferWindowPos(batch);
     }
 
@@ -757,6 +769,14 @@ sealed class FenceWindow : Window
         }
         manager.Moved();
         if (edges != 0) { LoadItems(); Reposition(); } // a largura muda as linhas
+    }
+
+    /// <summary>Acompanha a linha arrastada: botão fechado só muda de lugar, sem redesenhar a cada passo do mouse.</summary>
+    public void Follow()
+    {
+        if (!Mini) { Reposition(); return; }
+        var box = Place();
+        SetWindowPos(Hwnd, 0, box.X, box.Y, box.W, box.H, 0x14); // NOZORDER | NOACTIVATE
     }
 
     /// <summary>Traz a cerca para dentro da tela sem gravar a posição.</summary>

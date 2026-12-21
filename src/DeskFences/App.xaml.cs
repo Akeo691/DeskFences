@@ -23,7 +23,8 @@ public sealed partial class App : Application
         DispatcherShutdownMode = DispatcherShutdownMode.OnExplicitShutdown;
         UnhandledException += (_, e) =>
         {
-            DesktopShell.RestoreIcons();
+            // Um erro numa tela não fecha o app. Se ele cair mesmo assim, Program devolve os ícones.
+            e.Handled = true;
             try { File.AppendAllText(Path.Combine(Config.ConfigPaths.Root, "erro.log"), $"{DateTime.Now:s} {e.Exception}\n"); }
             catch (IOException) { }
         };
@@ -50,6 +51,8 @@ public sealed partial class App : Application
     {
         fences?.Rebuild();
         ApplyIcons();
+        // Logo depois do reinício a lista de ícones pode ainda não existir.
+        _ = Task.Delay(3000).ContinueWith(_ => ApplyIcons(), TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     void Quit()

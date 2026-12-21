@@ -120,7 +120,9 @@ sealed class IconWindow : Window
             if (!pressed) return;
             GetCursorPos(out var p);
             moved |= Math.Abs(p.X - start.X) + Math.Abs(p.Y - start.Y) > 8;
-            if (moved) SetWindowPos(Hwnd, 0, origin.X + p.X - start.X, origin.Y + p.Y - start.Y, 0, 0, 0x15); // NOSIZE | NOZORDER | NOACTIVATE
+            if (!moved) return;
+            var at = manager.Visible(Frame with { X = origin.X + p.X - start.X, Y = origin.Y + p.Y - start.Y }); // não sai da tela
+            SetWindowPos(Hwnd, 0, at.X, at.Y, 0, 0, 0x15); // NOSIZE | NOZORDER | NOACTIVATE
         };
         root.PointerReleased += (_, e) =>
         {

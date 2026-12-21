@@ -55,8 +55,8 @@ sealed class FenceManager : IDisposable
         debounce.Tick += (_, _) => Refresh();
 
         lasso = new Lasso(
-            box => { foreach (var w in windows) w.Selected = w.Frame.Intersects(box); },
-            (box, dragged) => { foreach (var w in windows) w.Selected = dragged && w.Frame.Intersects(box); })
+            box => { foreach (var w in windows) w.Selected = !w.IsButton && w.Frame.Intersects(box); }, // botão não se seleciona: o arraste moveria vários
+            (box, dragged) => { foreach (var w in windows) w.Selected = dragged && !w.IsButton && w.Frame.Intersects(box); })
         {
             DoubleClick = () => { if (Settings.QuickHide) ToggleHidden(); },
             MiddleClick = () => { if (Settings.MiddleClickPalette) ShowPalette(); },
@@ -120,10 +120,10 @@ sealed class FenceManager : IDisposable
         return true;
     }
 
-    public void Refresh()
+    public void Refresh(bool now = false)
     {
         // Com um jogo em tela cheia, adia tudo até a Área de Trabalho voltar ao foco.
-        if (SHQueryUserNotificationState(out var state) == 0 && state is 3 or 4) { deferred = true; return; }
+        if (!now && SHQueryUserNotificationState(out var state) == 0 && state is 3 or 4) { deferred = true; return; }
         if (!Read()) return;
         foreach (var w in windows) w.LoadItems();
         SyncIcons();
@@ -204,8 +204,13 @@ sealed class FenceManager : IDisposable
             portalWatchers[folder] = Watch(folder, rename: false);
     }
 
+    // Guardado: um arraste consultava os monitores dezenas de vezes a cada movimento do mouse.
+    static IReadOnlyList<Box> lastAreas = [];
+    static long areasAt = -1000;
+
     public static IReadOnlyList<Box> Areas()
     {
+        if (Environment.TickCount64 - areasAt < 1000) return lastAreas; // o aviso do Windows pode chegar antes da lista mudar
         var all = DisplayArea.FindAll();
         var areas = new List<Box>();
         // foreach nesta coleção lança InvalidCast no Windows App SDK; usar índice.
@@ -217,7 +222,10 @@ sealed class FenceManager : IDisposable
             if (area.IsPrimary) areas.Insert(0, box);
             else areas.Add(box);
         }
-        return areas;
+        // Durante troca de resolução ou monitor desligado a lista pode vir vazia: quem chama usa areas[0].
+        if (areas.Count > 0) (lastAreas, areasAt) = (areas, Environment.TickCount64);
+        else if (lastAreas.Count == 0) return [new(0, 0, GetSystemMetrics(0), GetSystemMetrics(1))];
+        return lastAreas;
     }
 
     /// <summary>Se a cerca passa das telas atuais, traz para dentro (sem gravar).</summary>
@@ -396,7 +404,7 @@ sealed class FenceManager : IDisposable
     {
         var box = Layout.Clamp(Layout.SnapMove(to, [], Areas()), Areas());
         (Settings.RowX, Settings.RowY) = (box.X, box.Y);
-        foreach (var w in windows) w.Reposition();
+        foreach (var w in windows) w.Follow();
     }
 
     /// <summary>Em que monitor (índice de Areas) está o começo da linha de botões.</summary>
@@ -437,6 +445,7 @@ sealed class FenceManager : IDisposable
 
     // ---------- ocultar, Peek, privacidade ----------
 
+    public bool Hidden => hidden;
     public void ToggleHidden() => SetHidden(!hidden);
 
     void SetHidden(bool value)
@@ -481,13 +490,20 @@ sealed class FenceManager : IDisposable
 
     static string Resolution() => $"{GetSystemMetrics(0)}x{GetSystemMetrics(1)}";
 
-    List<Placement> Snapshot() =>
-        Settings.Fences.Select(f => new Placement(f.Id, f.X, f.Y, f.Width, f.Height, f.TabOf, f.RolledUp)).ToList();
+    const string RowId = "row"; // ids de cerca são hexadecimais: não colide
+
+    List<Placement> Snapshot()
+    {
+        var row = RowOrigin(1, 1);
+        return Settings.Fences.Select(f => new Placement(f.Id, f.X, f.Y, f.Width, f.Height, f.TabOf, f.RolledUp))
+            .Append(new(RowId, row.X, row.Y, 0, 0, null, false)).ToList();
+    }
 
     bool Apply(List<Placement> layout)
     {
         foreach (var p in layout)
-            if (Settings.Fences.FirstOrDefault(f => f.Id == p.Id) is { } fence)
+            if (p.Id == RowId) (Settings.RowX, Settings.RowY) = (p.X, p.Y);
+            else if (Settings.Fences.FirstOrDefault(f => f.Id == p.Id) is { } fence)
                 (fence.X, fence.Y, fence.Width, fence.Height, fence.TabOf, fence.RolledUp) = (p.X, p.Y, p.Width, p.Height, p.TabOf, p.RolledUp);
         return layout.Count > 0;
     }
@@ -495,14 +511,15 @@ sealed class FenceManager : IDisposable
     /// <summary>Snapshot manual da resolução atual (separado do layout automático).</summary>
     public void SaveSnapshot() => SettingsStore.SaveLayout(Resolution() + "_snapshot", Snapshot());
 
-    public void RestoreSnapshot()
+    public bool RestoreSnapshot()
     {
         var saved = SettingsStore.LoadLayout(Resolution() + "_snapshot");
-        if (saved.Count == 0) return;
+        if (saved.Count == 0) return false;
         SettingsStore.SaveLayout(Resolution() + "_antes", Snapshot()); // para desfazer à mão
         Apply(saved);
         Rebuild();
         Save();
+        return true;
     }
 
     /// <summary>
@@ -511,6 +528,7 @@ sealed class FenceManager : IDisposable
     /// </summary>
     public void DisplayChanged()
     {
+        areasAt = -1000;
         var now = Resolution();
         if (now != Settings.Resolution && !SettingsStore.HasLayout(now)) { frozen = true; foreach (var w in windows) w.Reposition(); return; }
         frozen = false;
@@ -521,6 +539,7 @@ sealed class FenceManager : IDisposable
     /// <summary>A área útil mudou (barra de tarefas): traz para dentro sem gravar; ao voltar, a posição salva reaparece.</summary>
     public void WorkAreaChanged()
     {
+        areasAt = -1000;
         foreach (var w in windows) w.Reposition();
     }
 
@@ -537,7 +556,7 @@ sealed class FenceManager : IDisposable
     {
         Settings.TrashButton = value;
         Save();
-        Refresh();
+        Refresh(now: true);
     }
 
     public void OpenTrash(nint hwnd) => Shell.Open(DesktopItems.RecycleBinKey, hwnd);
