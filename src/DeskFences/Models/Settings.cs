@@ -87,6 +87,8 @@ sealed class Fence
     public string Reveal { get; set; } = "hover";
     /// <summary>auto (segue o Windows), light ou dark; Color próprio tem prioridade.</summary>
     public string Theme { get; set; } = "auto";
+    /// <summary>Desenho do botão (Segoe Fluent Icons); nulo = o do tipo da cerca.</summary>
+    public string? Icon { get; set; }
 
     public void CopyStyle(Fence from) =>
         (Color, TitleColor, Opacity, Font, FontSize, Radius, TitleMode, IconSize, Spacing, SingleClick, HideOverlays, AlwaysPrivate, MaskTitle, MaskNames, MaskIcons, ListMode, Reveal, Theme) =

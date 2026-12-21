@@ -185,7 +185,7 @@ sealed class FenceWindow : Window
         ToolTipService.SetToolTip(badge, Private(Data) && Data.MaskTitle ? null : Data.Title);
     }
 
-    static string Glyph(Fence fence) => fence.Kind switch
+    static string Glyph(Fence fence) => fence.Icon ?? fence.Kind switch
     {
         "games" => "\uE7FC", "stores" => "\uE719", "utilities" => "\uE713", "web" => "\uE774",
         "media" => "\uE714", "folders" => "\uE8B7", "files" => "\uE82D", _ => "\uE71D",

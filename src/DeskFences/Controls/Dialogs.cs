@@ -46,6 +46,23 @@ static class Dialogs
         box.Loaded += (_, _) => { box.Focus(FocusState.Programmatic); box.SelectAll(); };
     }
 
+    // Desenhos prontos para os botões: cobrem tipos de arquivo e assuntos que ainda podem virar cerca.
+    static readonly (string Name, string Glyph)[] icons =
+    [
+        ("Programas", "\uE71D"), ("Pastas", "\uE8B7"), ("Documentos", "\uE8A5"), ("PDF", "\uEA90"),
+        ("Planilhas", "\uE80A"), ("Apresentações", "\uE786"), ("Imagens", "\uEB9F"), ("Fotos (câmera)", "\uE722"),
+        ("Vídeos", "\uE714"), ("Músicas", "\uE8D6"), ("Compactados", "\uF012"), ("Downloads", "\uE896"),
+        ("Jogos", "\uE7FC"), ("Lojas", "\uE719"), ("Internet", "\uE774"), ("E-mail", "\uE715"),
+        ("Conversas", "\uE8BD"), ("Utilitários", "\uE713"), ("Ferramentas", "\uE90F"), ("Código", "\uE943"),
+        ("Desenho e arte", "\uE790"), ("Trabalho", "\uE821"), ("Escola", "\uE7BE"), ("Banco", "\uE825"),
+        ("Compras", "\uE7BF"), ("Nuvem", "\uE753"), ("Pendrive", "\uE88E"), ("Impressão", "\uE749"),
+        ("Segurança", "\uE72E"), ("Favoritos", "\uE734"), ("Saúde", "\uE95E"), ("Casa", "\uE80F"),
+        ("Livros", "\uE82D"), ("Calendário", "\uE787"), ("Relógio", "\uE823"), ("Mapas", "\uE707"),
+        ("Pessoas", "\uE716"), ("Gráficos", "\uE9D2"), ("Ideias", "\uEA80"), ("Carro", "\uE804"),
+        ("Viagens", "\uE709"), ("Telefone", "\uE717"), ("Fones", "\uE7F6"), ("Gravações", "\uE720"),
+        ("Senhas e chaves", "\uE8D7"), ("Computador", "\uE7F4"), ("Celular", "\uE8EA"), ("Cozinha", "\uED56"),
+    ];
+
     public static void Properties(Fence fence, Action changed, Action closed)
     {
         var name = new TextBox { Header = "Nome", Text = fence.Title };
@@ -53,7 +70,17 @@ static class Dialogs
         var panel = Appearance(fence, changed);
         panel.Padding = new(20);
         panel.Children.Insert(0, name);
-        if (fence.Folder is not null) panel.Children.Insert(1, new TextBlock { Text = "Portal de: " + fence.Folder, TextWrapping = TextWrapping.Wrap });
+        var icon = new ComboBox { Header = "Ícone do botão", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var (text, glyph) in icons.Prepend(("Automático (pelo tipo da cerca)", null!)))
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            if (glyph is not null) row.Children.Add(new FontIcon { Glyph = glyph, FontSize = 16 });
+            row.Children.Add(new TextBlock { Text = text });
+            icon.Items.Add(new ComboBoxItem { Content = row, Tag = glyph, IsSelected = fence.Icon == glyph });
+        }
+        icon.SelectionChanged += (_, _) => { fence.Icon = (string?)((ComboBoxItem)icon.SelectedItem).Tag; changed(); };
+        panel.Children.Insert(1, icon);
+        if (fence.Folder is not null) panel.Children.Insert(2, new TextBlock { Text = "Portal de: " + fence.Folder, TextWrapping = TextWrapping.Wrap });
         Show($"Propriedades: {fence.Title}", new ScrollViewer { Content = panel }, 440, 900).Closed += (_, _) => closed();
     }
 
