@@ -106,6 +106,50 @@ static class ButtonStyle
         }
     }
 
+    /// <summary>Tema do texto da caixa aberta; nulo = o da própria cerca.</summary>
+    public static ElementTheme? PanelTheme(string style) => style switch
+    {
+        "light" => ElementTheme.Light,
+        "color" or "glass" => ElementTheme.Dark,
+        _ => null,
+    };
+
+    /// <summary>A caixa que abre a partir do botão segue o estilo dele. Cor própria da cerca vale mais que a do estilo.</summary>
+    public static void ApplyPanel(Border panel, string style, string colour, int index, byte alpha, bool ownColour)
+    {
+        var chosen = style is "color" or "accent" ? Chosen(colour) : null;
+        switch (style)
+        {
+            case "light":
+                if (!ownColour) panel.Background = new SolidColorBrush(Argb(alpha, 0xF3F3F3));
+                break;
+            case "color":
+                var c = Argb(0xFF, chosen ?? colours[Math.Max(0, index) % colours.Length]);
+                // Mais escura que o botão, para os nomes continuarem legíveis.
+                if (!ownColour) panel.Background = new SolidColorBrush(Color.FromArgb(alpha, (byte)(c.R / 2), (byte)(c.G / 2), (byte)(c.B / 2)));
+                (panel.BorderBrush, panel.BorderThickness) = (new SolidColorBrush(c), new Thickness(1.5));
+                break;
+            case "glass":
+                panel.CornerRadius = new CornerRadius(20);
+                if (!ownColour)
+                {
+                    var fill = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
+                    foreach (var (rgb, at) in new[] { (0x5A5A5Au, 0.0), (0x1E1E1Eu, 0.45), (0x3A3A3Au, 1.0) })
+                        fill.GradientStops.Add(new GradientStop { Color = Argb(alpha, rgb), Offset = at });
+                    panel.Background = fill;
+                }
+                (panel.BorderBrush, panel.BorderThickness) = (Gradient((0xE0, 0), (0x30, 0.5), (0x90, 1)), new Thickness(1.5));
+                break;
+            case "circle":
+                panel.CornerRadius = new CornerRadius(28);
+                break;
+            case "accent":
+                var tint = chosen is { } a ? Lighten(Argb(0xFF, a)) : (Color)Application.Current.Resources["SystemAccentColorLight2"];
+                (panel.BorderBrush, panel.BorderThickness) = (new SolidColorBrush(tint), new Thickness(1.5));
+                break;
+        }
+    }
+
     static Color Lighten(Color c) => Color.FromArgb(255, (byte)(c.R + (255 - c.R) / 2), (byte)(c.G + (255 - c.G) / 2), (byte)(c.B + (255 - c.B) / 2));
 
     static LinearGradientBrush Gradient(params (byte Alpha, double At)[] stops)

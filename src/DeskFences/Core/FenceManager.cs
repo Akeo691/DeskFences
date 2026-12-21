@@ -422,6 +422,13 @@ sealed class FenceManager : IDisposable
         Save();
     }
 
+    /// <summary>Só as cores e a opacidade, sem refazer os itens (o controle deslizante chama a cada passo).</summary>
+    public void Repaint()
+    {
+        foreach (var w in windows) w.ApplyColors();
+        foreach (var w in icons) w.Paint();
+    }
+
     public void Restyle()
     {
         foreach (var w in windows) w.ApplyStyle();

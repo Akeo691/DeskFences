@@ -25,6 +25,8 @@ sealed class Settings
     public string IconStyle { get; set; } = "line";
     /// <summary>Cor dos estilos coloridos (ver ButtonStyle.Colours).</summary>
     public string IconColor { get; set; } = "auto";
+    /// <summary>Opacidade dos botões e da Lixeira, de 0,2 a 1.</summary>
+    public double IconOpacity { get; set; } = 1;
     public bool IconClick { get; set; }
     /// <summary>Procura versão nova no GitHub ao abrir.</summary>
     public bool CheckUpdates { get; set; } = true;

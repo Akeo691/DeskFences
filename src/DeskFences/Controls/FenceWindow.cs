@@ -45,6 +45,8 @@ sealed class FenceWindow : Window
     readonly StackPanel tabs = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left, Margin = new(6, 4, 34, 0), Spacing = 2 };
     readonly Button lens = new() { Content = new FontIcon { Glyph = "\uE721", FontSize = 12 }, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 6, 0), Padding = new(6), Background = new SolidColorBrush(default), BorderThickness = new(0), Opacity = 0 };
     readonly TextBox search = new() { PlaceholderText = "Filtrar...", Margin = new(8, 0, 8, 6), Visibility = Visibility.Collapsed };
+    readonly Border backdrop = new() { Visibility = Visibility.Collapsed };
+    readonly Grid tile = new() { Visibility = Visibility.Collapsed };
     readonly GridView grid = new() { SelectionMode = ListViewSelectionMode.Extended, Padding = new(6, 0, 6, 6) };
 
     IReadOnlyList<DesktopItem> items = [];
@@ -72,8 +74,12 @@ sealed class FenceWindow : Window
         root.Children.Add(header);
         root.Children.Add(search);
         root.Children.Add(grid);
-        Grid.SetRowSpan(badge, 3);
-        root.Children.Add(badge);
+        // Fundo da cerca aberta a partir de um botão: fica fora da faixa do botão, que continua à vista.
+        Grid.SetRowSpan(backdrop, 3);
+        root.Children.Insert(0, backdrop);
+        Grid.SetRowSpan(tile, 3);
+        tile.Children.Add(badge);
+        root.Children.Add(tile);
 
         var container = new Style(typeof(GridViewItem));
         container.Setters.Add(new Setter(FrameworkElement.MinWidthProperty, 0.0));
@@ -134,7 +140,7 @@ sealed class FenceWindow : Window
     // Na linha, o cabeçalho da cerca aberta cobre a faixa dos botões: passar por ele troca de cerca sem tocar nos itens.
     bool InRow => IsButton && manager.Settings.IconRow;
     bool IsButton => manager.IsButton(Data);
-    int HeaderHeight => (int)((InRow && Strip == 2 ? MiniSide + 24 : Math.Max(32, Data.FontSize + 18)) * Scale);
+    int HeaderHeight => (int)((IsButton && Strip == 2 ? MiniSide + 24 : Math.Max(32, Data.FontSize + 18)) * Scale);
     // Pelo modelo, não pela lista de janelas: o construtor roda antes de a janela entrar nela.
     List<Fence> Hosts => manager.Settings.Fences.Where(f => f.TabOf is null && manager.IsButton(f)).ToList();
     int Side => (int)(MiniSide * Scale);
@@ -143,26 +149,29 @@ sealed class FenceWindow : Window
     Box RowSlot(int index) => Layout.RowSlot(RowStart, index, Side, Gap, manager.Settings.RowVertical);
     Box AreaOf(Box slot) => FenceManager.Areas().FirstOrDefault(a => a.Intersects(slot), FenceManager.Areas()[0]);
     // De que lado da cerca aberta ficam os botões da linha (só depende do botão, não do tamanho dela).
+    /// <summary>Onde está o botão desta cerca: o lugar na linha, ou a posição própria quando solto.</summary>
+    Box Slot => InRow ? RowSlot(Hosts.IndexOf(Data)) : manager.Visible(new(Data.X, Data.Y, Side, Side));
+    bool Vertical => InRow && manager.Settings.RowVertical;
     int Strip
     {
         get
         {
-            var slot = RowSlot(Hosts.IndexOf(Data));
-            return Layout.RowPanel(slot, AreaOf(slot), Side, Side, manager.Settings.RowVertical).Strip;
+            var slot = Slot;
+            return Layout.RowPanel(slot, AreaOf(slot), Side, Side, Vertical).Strip;
         }
     }
     // Faixa vazia em DIPs sobre os botões; em cima quem faz esse papel é o cabeçalho.
     Thickness RowPadding()
     {
         const int pad = MiniSide + 8;
-        return !InRow ? default : Strip switch { 1 => new(pad, 0, 0, 0), 4 => new(0, 0, pad, 0), 8 => new(0, 0, 0, pad), _ => default };
+        return !IsButton ? default : Strip switch { 1 => new(pad, 0, 0, 0), 4 => new(0, 0, pad, 0), 8 => new(0, 0, 0, pad), _ => default };
     }
     // Botão e cerca aberta têm a mesma origem; origens diferentes fariam a cerca abrir e fechar sem parar.
     Box Place()
     {
-        if (!InRow) return manager.Visible(new(Data.X, Data.Y, TargetWidth(), TargetHeight()));
-        var slot = RowSlot(Hosts.IndexOf(Data));
-        return Mini ? slot : Layout.RowPanel(slot, AreaOf(slot), TargetWidth(), TargetHeight(), manager.Settings.RowVertical).Window;
+        if (!IsButton) return manager.Visible(new(Data.X, Data.Y, TargetWidth(), TargetHeight()));
+        var slot = Slot;
+        return Mini ? slot : Layout.RowPanel(slot, AreaOf(slot), TargetWidth(), TargetHeight(), Vertical).Window;
     }
     bool Mini => IsButton && !hovered && search.Visibility != Visibility.Visible;
     int TargetWidth() => Mini ? Side : Data.Width + (int)((RowPadding().Left + RowPadding().Right) * Scale);
@@ -173,15 +182,33 @@ sealed class FenceWindow : Window
     void ApplyMode()
     {
         var mini = Mini;
-        badge.Visibility = mini ? Visibility.Visible : Visibility.Collapsed;
+        badge.Visibility = tile.Visibility = IsButton ? Visibility.Visible : Visibility.Collapsed;
+        backdrop.Visibility = IsButton && !mini ? Visibility.Visible : Visibility.Collapsed;
         header.Visibility = grid.Visibility = mini ? Visibility.Collapsed : Visibility.Visible;
         badge.Glyph = Glyph(Data);
         // Na linha os botões ficam por cima do alto da cerca: nome, abas e lupa descem para baixo deles.
-        var under = InRow && Strip == 2;
+        var under = IsButton && Strip == 2;
         title.VerticalAlignment = lens.VerticalAlignment = under ? VerticalAlignment.Bottom : VerticalAlignment.Center;
         tabs.VerticalAlignment = under ? VerticalAlignment.Bottom : VerticalAlignment.Stretch;
         title.Margin = new(32, 0, 32, under ? 2 : 0);
-        root.Padding = mini ? default : RowPadding();
+        // Margem em cada parte, não Padding na raiz: com Padding o XAML recortava o botão desenhado na faixa.
+        var pad = mini ? default : RowPadding();
+        header.Margin = search.Margin = pad with { Top = 0, Bottom = 0 };
+        grid.Margin = pad with { Top = 0 };
+        backdrop.Margin = under && !mini ? new(0, MiniSide + 4, 0, 0) : pad;
+        if (mini || !IsButton)
+        {
+            (tile.Width, tile.Height, tile.Margin) = (double.NaN, double.NaN, default);
+            (tile.HorizontalAlignment, tile.VerticalAlignment) = (HorizontalAlignment.Stretch, VerticalAlignment.Stretch);
+        }
+        else
+        {
+            // O botão continua exatamente onde estava, mesmo com a janela empurrada para caber na tela.
+            var (slot, window) = (Slot, Place());
+            (tile.Width, tile.Height) = (MiniSide, MiniSide);
+            (tile.HorizontalAlignment, tile.VerticalAlignment) = (HorizontalAlignment.Left, VerticalAlignment.Top);
+            tile.Margin = new((slot.X - window.X) / Scale, (slot.Y - window.Y) / Scale, 0, 0);
+        }
         ApplyColors(); // o estilo do botão vale só enquanto ele é botão
         ToolTipService.SetToolTip(badge, Private(Data) && Data.MaskTitle ? null : Data.Title);
     }
@@ -311,23 +338,36 @@ sealed class FenceWindow : Window
 
     static bool IsLight(Color c) => c.R * 299 + c.G * 587 + c.B * 114 > 140_000;
 
-    void ApplyColors()
+    public void ApplyColors()
     {
         var custom = Parse(Data.Color);
         // Com cor própria, o texto acompanha a luminosidade dela; sem cor, vale o tema da cerca.
         var theme = custom is { } c ? (IsLight(c) ? ElementTheme.Light : ElementTheme.Dark)
             : Data.Theme switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
+        if (IsButton && !Mini && ButtonStyle.PanelTheme(manager.Settings.IconStyle) is { } forced && custom is null) theme = forced;
         root.RequestedTheme = theme;
         var color = custom ?? ((theme == ElementTheme.Default ? root.ActualTheme : theme) == ElementTheme.Light ? Color.FromArgb(255, 243, 243, 243) : Color.FromArgb(255, 32, 32, 32));
         color.A = (byte)(Math.Clamp(Data.Opacity, 0.05, 1) * 255); // nunca 0: não receberia cliques
-        root.Background = new SolidColorBrush(color);
         if (Parse(Data.TitleColor) is { } t) title.Foreground = new SolidColorBrush(t);
         else title.ClearValue(TextBlock.ForegroundProperty);
         var accent = (Color)Application.Current.Resources["SystemAccentColor"];
-        root.BorderThickness = new Thickness(selected ? 2 : 1);
-        root.BorderBrush = new SolidColorBrush(selected ? accent : Color.FromArgb(40, 128, 128, 128));
-        root.CornerRadius = new CornerRadius(Data.Radius);
-        if (Mini) ButtonStyle.Apply(root, badge, manager.Settings.IconStyle, manager.Settings.IconColor, Hosts.IndexOf(Data));
+        var fill = new SolidColorBrush(color);
+        var line = new SolidColorBrush(selected ? accent : Color.FromArgb(40, 128, 128, 128));
+        var thickness = new Thickness(selected ? 2 : 1);
+        var radius = new CornerRadius(Data.Radius);
+        // Aberta a partir do botão, a janela é quase transparente (alfa 1 ainda recebe o mouse): o fundo é o backdrop.
+        var open = IsButton && !Mini;
+        root.Background = open ? new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)) : fill;
+        root.BorderThickness = open ? default : thickness;
+        root.BorderBrush = line;
+        root.CornerRadius = open ? default : radius;
+        (backdrop.Background, backdrop.BorderBrush, backdrop.BorderThickness, backdrop.CornerRadius) = (fill, line, thickness, radius);
+        (tile.Background, tile.BorderBrush, tile.BorderThickness, tile.CornerRadius) = (open ? fill : null, line, open ? thickness : default, radius);
+        if (IsButton) ButtonStyle.Apply(open ? tile : root, badge, manager.Settings.IconStyle, manager.Settings.IconColor, Hosts.IndexOf(Data));
+        if (open) ButtonStyle.ApplyPanel(backdrop, manager.Settings.IconStyle, manager.Settings.IconColor, Hosts.IndexOf(Data), color.A, custom is not null);
+        var faded = Math.Clamp(manager.Settings.IconOpacity, 0.2, 1);
+        root.Opacity = IsButton && !open ? faded : 1;
+        tile.Opacity = open ? faded : 1;
     }
 
     void ApplyTitle()
@@ -624,7 +664,7 @@ sealed class FenceWindow : Window
         if (!point.Properties.IsLeftButtonPressed) return;
         if (Mini) { Hover(true); e.Handled = true; return; } // só acontece no modo de abrir com clique
         edges = HitEdges(point.Position);
-        var pad = root.Padding;
+        var pad = Mini ? default : RowPadding();
         var onStrip = point.Position.X < pad.Left || point.Position.X > root.ActualWidth - pad.Right || point.Position.Y > root.ActualHeight - pad.Bottom;
         if (edges == 0 && point.Position.Y > header.ActualHeight && !onStrip) return;
         if (edges == 0 && DoubleClicked()) { RollUpByClick(); e.Handled = true; return; }

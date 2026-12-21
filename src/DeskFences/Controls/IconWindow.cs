@@ -186,6 +186,7 @@ sealed class IconWindow : Window
         root.BorderThickness = new Thickness(1);
         root.BorderBrush = new SolidColorBrush(Color.FromArgb(40, 128, 128, 128));
         ButtonStyle.Apply(root, icon, manager.Settings.IconStyle, manager.Settings.IconColor, 7); // vermelho no fundo colorido
+        root.Opacity = Math.Clamp(manager.Settings.IconOpacity, 0.2, 1);
     }
 
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }

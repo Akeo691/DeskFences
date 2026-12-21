@@ -169,6 +169,10 @@ static class SettingsWindow
             foreach (var (text, value) in ButtonStyle.Colours) colour.Items.Add(new ComboBoxItem { Content = text, Tag = value, IsSelected = value == settings.IconColor });
             colour.SelectionChanged += (_, _) => { settings.IconColor = (string)((ComboBoxItem)colour.SelectedItem).Tag; ButtonStyle.Forget(); manager.Restyle(); manager.Save(); };
             Card(page, "Cor dos botões coloridos", "Vale para Fundo colorido e Desenho colorido.", colour);
+            var opacity = new Slider { Width = 180, Minimum = 20, Maximum = 100, StepFrequency = 5, Value = settings.IconOpacity * 100 };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(opacity, "Opacidade dos botões");
+            opacity.ValueChanged += (_, e) => { settings.IconOpacity = e.NewValue / 100; manager.Repaint(); };
+            Card(page, "Opacidade dos botões", "Menos, fica mais transparente; mais, fica mais aceso. Vale também para a Lixeira.", opacity);
             Section(page, "Lixeira");
             Switch(page, "Lixeira fora das cercas", "Um botão no canto inferior direito. Arraste itens até ele para excluir.", settings.TrashButton, manager.SetTrashButton);
         }
