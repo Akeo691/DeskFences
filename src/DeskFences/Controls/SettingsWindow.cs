@@ -155,6 +155,16 @@ static class SettingsWindow
                 monitor.IsEnabled = v && settings.IconRow && monitor.Items.Count > 1;
             });
             click = Switch(page, "Abrir a cerca só com clique", "Desligado, a cerca abre ao passar o mouse.", settings.IconClick, v => settings.IconClick = v);
+            ComboBox Animation(string current, Action<string> set)
+            {
+                var list = new ComboBox { MinWidth = 180 };
+                foreach (var (text, value) in new[] { ("Desligada", "off"), ("Brilho", "glow"), ("Vibrar", "pop"), ("Brilho e vibrar", "both") })
+                    list.Items.Add(new ComboBoxItem { Content = text, Tag = value, IsSelected = value == current });
+                list.SelectionChanged += (_, _) => { set((string)((ComboBoxItem)list.SelectedItem).Tag); manager.Save(); };
+                return list;
+            }
+            Card(page, "Animação dos botões", "Como o botão (o quadrado e o desenho dentro) reage quando a caixa abre. Vale mesmo com as animações do Windows desligadas.", Animation(settings.ButtonAnimation, v => settings.ButtonAnimation = v));
+            Card(page, "Animação das cercas", "Como o fundo e o contorno da caixa que abre aparecem. Os itens dentro dela não animam.", Animation(settings.FenceAnimation, v => settings.FenceAnimation = v));
             Switch(page, "Abrir aplicativos com um clique", "Vale para todas as cercas. Desligado, são dois cliques.", settings.Fences.Append(settings.Defaults).All(f => f.SingleClick), v =>
             {
                 foreach (var fence in settings.Fences.Append(settings.Defaults)) fence.SingleClick = v;
@@ -162,6 +172,7 @@ static class SettingsWindow
             Section(page, "Posição");
             row = Switch(page, "Botões em linha", "Junta os botões numa fileira; arraste para mover todos. Desligado, cada um fica solto.", settings.IconRow, v => { settings.IconRow = v; manager.Restyle(); upright!.IsEnabled = v; monitor.IsEnabled = v && monitor.Items.Count > 1; });
             upright = Switch(page, "Linha na vertical", "Os botões em linha ficam um embaixo do outro.", settings.RowVertical, v => { settings.RowVertical = v; manager.Restyle(); });
+            Switch(page, "Linha e cercas podem passar para outro monitor", "Ao arrastar até a borda, segue para o monitor ao lado. Desligado, para na borda.", settings.RowAcrossMonitors, v => settings.RowAcrossMonitors = v);
             row.IsEnabled = click.IsEnabled = settings.IconMode;
             upright.IsEnabled = settings.IconMode && settings.IconRow;
             var areas = FenceManager.Areas(); // o principal vem primeiro

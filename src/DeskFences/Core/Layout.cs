@@ -14,19 +14,20 @@ static class Layout
 {
     const int Grid = 10, Reach = 12, Gap = 8;
 
-    static int Snap(int value, IEnumerable<int> targets)
+    static int Snap(int value, IEnumerable<int> targets, bool grid = true)
     {
         var best = targets.Where(t => Math.Abs(t - value) <= Reach).OrderBy(t => Math.Abs(t - value)).ToList();
-        return best.Count > 0 ? best[0] : (int)Math.Round(value / (double)Grid) * Grid;
+        return best.Count > 0 ? best[0] : grid ? (int)Math.Round(value / (double)Grid) * Grid : value;
     }
 
-    public static Box SnapMove(Box b, IReadOnlyList<Box> others, IReadOnlyList<Box> areas)
+    /// <summary>grid: false deixa a posição livre fora dos encaixes (a linha de botões; com a grade, a diagonal saía em degraus de 10 px).</summary>
+    public static Box SnapMove(Box b, IReadOnlyList<Box> others, IReadOnlyList<Box> areas, bool grid = true)
     {
         var xs = areas.SelectMany(a => new[] { a.X + Gap, a.Right - b.W - Gap })
             .Concat(others.SelectMany(o => new[] { o.X, o.Right - b.W, o.Right + Gap, o.X - b.W - Gap }));
         var ys = areas.SelectMany(a => new[] { a.Y + Gap, a.Bottom - b.H - Gap })
             .Concat(others.SelectMany(o => new[] { o.Y, o.Bottom - b.H, o.Bottom + Gap, o.Y - b.H - Gap }));
-        return b with { X = Snap(b.X, xs), Y = Snap(b.Y, ys) };
+        return b with { X = Snap(b.X, xs, grid), Y = Snap(b.Y, ys, grid) };
     }
 
     /// <summary>Cerca que passa da tela volta para dentro do monitor onde mais aparece (ou o primeiro).</summary>
@@ -68,8 +69,10 @@ static class Layout
         {
             var top = slot.Y - area.Y <= area.Bottom - slot.Bottom;
             var h = Math.Min(height, top ? area.Bottom - slot.Y : slot.Bottom - area.Y);
+            var start = slot.X - area.X <= area.Right - slot.Right; // como em cima/embaixo: abre para o lado com mais espaço
             var w = Math.Min(width, area.W);
-            return (new(Math.Clamp(slot.X, area.X, area.Right - w), top ? slot.Y : slot.Bottom - h, w, h), top ? 2 : 8);
+            var x = start ? slot.X : slot.Right - w;
+            return (new(Math.Clamp(x, area.X, area.Right - w), top ? slot.Y : slot.Bottom - h, w, h), top ? 2 : 8);
         }
     }
 

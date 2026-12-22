@@ -19,6 +19,12 @@ sealed class Settings
     public bool IconRow { get; set; }
     /// <summary>A linha de botões em pé (coluna).</summary>
     public bool RowVertical { get; set; }
+    /// <summary>Animação dos botões (quadrado com o desenho) ao passar o mouse: off, glow (brilho), pop (vibração) ou both.</summary>
+    public string ButtonAnimation { get; set; } = "both";
+    /// <summary>Animação da cerca (fundo e contorno da caixa que abre); mesmos valores de ButtonAnimation. Os itens dentro não animam.</summary>
+    public string FenceAnimation { get; set; } = "off";
+    /// <summary>Arrastar a linha de botões pode levá-la para outro monitor. Desligado, ela fica no monitor onde está.</summary>
+    public bool RowAcrossMonitors { get; set; }
     /// <summary>Onde o usuário deixou a linha; nulo = alto do monitor principal.</summary>
     public int? RowX { get; set; }
     public int? RowY { get; set; }

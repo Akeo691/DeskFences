@@ -231,6 +231,15 @@ sealed class FenceManager : IDisposable
     /// <summary>Se a cerca passa das telas atuais, traz para dentro (sem gravar).</summary>
     public Box Visible(Box box) => Layout.Clamp(box, Areas());
 
+    /// <summary>Onde um arrasto que começa em from pode ir: todos os monitores se a opção estiver ligada, senão só o monitor de onde saiu.</summary>
+    public IReadOnlyList<Box> DragAreas(Box from)
+    {
+        var areas = Areas();
+        if (Settings.RowAcrossMonitors || areas.Count < 2) return areas;
+        var home = areas.Where(a => a.Intersects(from)).OrderByDescending(a => (long)Math.Max(0, Math.Min(a.Right, from.Right) - Math.Max(a.X, from.X)) * Math.Max(0, Math.Min(a.Bottom, from.Bottom) - Math.Max(a.Y, from.Y))).Cast<Box?>().FirstOrDefault();
+        return home is { } h ? [h] : areas;
+    }
+
     public IReadOnlyList<Box> Boxes(IReadOnlyCollection<FenceWindow> except) =>
         windows.Where(w => !except.Contains(w)).Select(w => w.Frame).ToList();
 
@@ -416,12 +425,22 @@ sealed class FenceManager : IDisposable
         return Layout.Clamp(new(Settings.RowX ?? first.X + 8, Settings.RowY ?? first.Y + 8, w, h), Areas());
     }
 
-    public void MoveRow(Box to)
+    public void MoveRow(Box to, bool settle = false, bool free = false)
     {
-        var box = Layout.Clamp(Layout.SnapMove(to, [], Areas()), Areas());
+        var areas = Areas();
+        // Sem a opção ligada, a linha não passa para o monitor ao lado (grudava na borda e, forçando, passava).
+        var allowed = free || Settings.RowAcrossMonitors || areas.Count < 2 ? areas : [areas[RowMonitor]];
+        var box = Layout.Clamp(Layout.SnapMove(to, [], allowed, grid: false), allowed);
         (Settings.RowX, Settings.RowY) = (box.X, box.Y);
-        foreach (var w in windows) w.Follow();
+        FenceWindow.FollowAll(windows, settle);
     }
+
+    /// <summary>Ao soltar a linha: cada botão volta ao lugar exato dentro da janela.</summary>
+    public void SettleRow() => FenceWindow.FollowAll(windows, settle: true);
+
+    public void RealignRow() { foreach (var w in windows) w.Realign(); }
+
+    public void HoverAt(int x, int y) { foreach (var w in windows) w.HoverAt(x, y); }
 
     /// <summary>Em que monitor (índice de Areas) está o começo da linha de botões.</summary>
     public int RowMonitor
@@ -442,7 +461,7 @@ sealed class FenceManager : IDisposable
         var areas = Areas();
         var origin = RowOrigin(1, 1);
         var from = areas[RowMonitor];
-        MoveRow(new(areas[index].X + origin.X - from.X, areas[index].Y + origin.Y - from.Y, 1, 1));
+        MoveRow(new(areas[index].X + origin.X - from.X, areas[index].Y + origin.Y - from.Y, 1, 1), settle: true, free: true);
         Save();
     }
 

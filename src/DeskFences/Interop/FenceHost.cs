@@ -48,18 +48,39 @@ static class FenceHost
     /// Às vezes o XAML perde o primeiro desenho e a janela fica vazia na tela; só mudar o tamanho faz pintar
     /// (RedrawWindow não adianta). Alarga 1 px e volta.
     /// </summary>
+    // Um empurrão por vez em cada janela (thread da interface): dois ao mesmo tempo liam a largura já empurrada e o botão ficava 1-3 px mais largo.
+    // Um pedido que chega com outro em andamento marca "de novo": passar rápido por vários botões deixava alguns vazios.
+    static readonly Dictionary<nint, bool> pushing = [];
+
     public static async void Repaint(nint hwnd, params int[] waits)
     {
         // Sem tempos informados (janela nova): insiste, porque no início o XAML pode estar ocupado.
+        // A espera fica fora do bloqueio: a da abertura dura 43 s e deixava os outros pedidos parados (todos os botões ficavam vazios).
         foreach (var wait in waits.Length > 0 ? waits : [500, 3000, 10000, 30000])
         {
             await Task.Delay(wait);
-            if (!GetWindowRect(hwnd, out var before)) return;
-            var width = before.R - before.L;
-            Resize(hwnd, width + 1, before.B - before.T);
-            await Task.Delay(400); // curto demais e o XAML só vê o tamanho final, sem redesenhar
-            // Só desfaz se nada mexeu no tamanho nesse meio tempo (a cerca pode ter aberto ou fechado).
-            if (GetWindowRect(hwnd, out var now) && now.R - now.L == width + 1) Resize(hwnd, width, now.B - now.T);
+            if (!await Push(hwnd)) return;
+        }
+
+        static async Task<bool> Push(nint hwnd)
+        {
+            if (pushing.ContainsKey(hwnd)) { pushing[hwnd] = true; return true; }
+            pushing[hwnd] = true;
+            try
+            {
+                while (pushing[hwnd])
+                {
+                    pushing[hwnd] = false;
+                    if (!GetWindowRect(hwnd, out var before)) return false;
+                    var width = before.R - before.L;
+                    Resize(hwnd, width + 1, before.B - before.T);
+                    await Task.Delay(400); // curto demais e o XAML só vê o tamanho final, sem redesenhar
+                    // Só desfaz se nada mexeu no tamanho nesse meio tempo (a cerca pode ter aberto ou fechado).
+                    if (GetWindowRect(hwnd, out var now) && now.R - now.L == width + 1) Resize(hwnd, width, now.B - now.T);
+                }
+                return true;
+            }
+            finally { pushing.Remove(hwnd); }
         }
 
         static void Resize(nint hwnd, int w, int h) => SetWindowPos(hwnd, 0, 0, 0, w, h, 0x16); // NOMOVE | NOZORDER | NOACTIVATE
