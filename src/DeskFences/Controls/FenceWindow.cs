@@ -184,7 +184,7 @@ sealed class FenceWindow : Window
     }
     bool Mini => IsButton && !hovered && search.Visibility != Visibility.Visible;
     int TargetWidth() => Data.Width + (int)((RowPadding().Left + RowPadding().Right) * Scale);
-    int TargetHeight() => (Data.RolledUp && !hovered ? HeaderHeight : FullHeight()) + (int)(RowPadding().Bottom * Scale);
+    int TargetHeight() => (Data.RolledUp && !IsButton && !hovered ? HeaderHeight : FullHeight()) + (int)(RowPadding().Bottom * Scale);
 
     (int L, int T, int R, int B) clip;
     // Lado em que a caixa abre (em cima/embaixo e, na linha horizontal, para a direita ou para a esquerda do botão).
