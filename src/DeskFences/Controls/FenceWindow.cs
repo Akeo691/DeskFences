@@ -194,7 +194,12 @@ sealed class FenceWindow : Window
     /// <summary>Botão fechado: só o quadrado dele aparece e recebe o mouse. Aberto: a janela inteira.</summary>
     void Clip(Box? known = null)
     {
-        if (!IsButton) return;
+        if (!IsButton)
+        {
+            // Voltou a ser caixa: sem isto a região recortada do botão ficava e só aparecia o quadradinho.
+            if (clip != default) { clip = default; SetWindowRgn(Hwnd, 0, true); }
+            return;
+        }
         GetWindowRect(Hwnd, out var w);
         var s = known ?? Slot;
         var now = Mini ? (s.X - w.Left, s.Y - w.Top, s.Right - w.Left, s.Bottom - w.Top) : (0, 0, w.Right - w.Left, w.Bottom - w.Top);
