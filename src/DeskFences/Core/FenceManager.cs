@@ -29,7 +29,8 @@ sealed class FenceManager : IDisposable
     readonly List<IconWindow> icons = [];
     IconWindow? catcher;
     IReadOnlyList<string>? dragging;
-    bool hidden, frozen, deferred;
+    bool hidden, frozen, deferred, rebuilding;
+    readonly DispatcherQueueTimer displayDebounce;
 
     public Dictionary<string, DesktopItem> Items { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
     public IReadOnlyList<string>? Dragging
@@ -53,6 +54,11 @@ sealed class FenceManager : IDisposable
         debounce.Interval = TimeSpan.FromMilliseconds(400);
         debounce.IsRepeating = false;
         debounce.Tick += (_, _) => Refresh();
+        // Jogos mandam várias trocas de tela seguidas; reagir a cada uma recriava as janelas no meio da troca e derrubava o app.
+        displayDebounce = ui.CreateTimer();
+        displayDebounce.Interval = TimeSpan.FromMilliseconds(1200);
+        displayDebounce.IsRepeating = false;
+        displayDebounce.Tick += (_, _) => ApplyDisplayChange();
 
         lasso = new Lasso(
             box => { foreach (var w in windows) w.Selected = !w.IsButton && w.Frame.Intersects(box); }, // botão não se seleciona: o arraste moveria vários
@@ -179,10 +185,19 @@ sealed class FenceManager : IDisposable
     /// <summary>Recria as janelas a partir do modelo (início, abas e reinício do Explorer).</summary>
     public void Rebuild()
     {
-        foreach (var w in windows)
+        if (rebuilding) return; // Close() bombeia mensagens: outra troca de tela entrava aqui e mexia na lista em uso
+        rebuilding = true;
+        try { RebuildCore(); }
+        finally { rebuilding = false; }
+    }
+
+    void RebuildCore()
+    {
+        var old = windows.ToList();
+        windows.Clear();
+        foreach (var w in old)
             try { w.Close(); }
             catch (COMException) { } // já destruída junto com o Progman antigo
-        windows.Clear();
         foreach (var fence in Settings.Fences)
             if (fence.TabOf is not null && !Settings.Fences.Any(f => f.Id == fence.TabOf && f.TabOf is null && f != fence))
                 fence.TabOf = null; // hospedeira sumiu: volta a ser independente
@@ -562,6 +577,13 @@ sealed class FenceManager : IDisposable
     /// Ao voltar, ou em resolução já conhecida, reaplica o layout exato.
     /// </summary>
     public void DisplayChanged()
+    {
+        areasAt = -1000;
+        displayDebounce.Stop();
+        displayDebounce.Start();
+    }
+
+    void ApplyDisplayChange()
     {
         areasAt = -1000;
         var now = Resolution();
