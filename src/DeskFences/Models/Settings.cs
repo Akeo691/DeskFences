@@ -2,6 +2,8 @@
 
 sealed class Settings
 {
+    /// <summary>O arquivo existia, mas não deu para ler (preso por outro programa): não gravar os padrões por cima.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public bool Locked { get; set; }
     public List<Fence> Fences { get; set; } = [];
     public bool HideIcons { get; set; } = true;
     public bool QuickHide { get; set; } = true;

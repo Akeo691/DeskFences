@@ -10,15 +10,15 @@ static class SettingsStore
 
     static T Read<T>(string name) where T : new() => Read<T>(name, out _);
 
-    static T Read<T>(string name, out bool broken) where T : new()
+    static T Read<T>(string name, out Exception? error) where T : new()
     {
-        broken = false;
+        error = null;
         var path = Path.Combine(ConfigPaths.Root, name);
         if (!File.Exists(path)) return new();
         try { return JsonSerializer.Deserialize<T>(File.ReadAllText(path), options) ?? new(); }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
         {
-            broken = true;
+            error = e;
             // Não perder o que foi editado à mão: guarda o arquivo com defeito antes de seguir.
             try { File.Copy(path, path + ".bad", true); }
             catch (Exception copy) when (copy is IOException or UnauthorizedAccessException) { }
@@ -38,16 +38,21 @@ static class SettingsStore
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // tenta de novo na próxima alteração
     }
 
-    public static Settings Load() => Read<Settings>("settings.json");
-    public static void Save(Settings settings) => Write("settings.json", settings);
+    public static Settings Load()
+    {
+        var settings = Read<Settings>("settings.json", out var error);
+        settings.Locked = error is not null and not JsonException; // com defeito (JsonException) pode regravar: a cópia .bad já existe
+        return settings;
+    }
+    public static void Save(Settings settings) { if (!settings.Locked) Write("settings.json", settings); }
 
     public static List<Rule> LoadRules() => Read<List<Rule>>("rules.json");
     public static void SaveRules(List<Rule> rules) => Write("rules.json", rules);
 
     public static Categories LoadCategories()
     {
-        var categories = Read<Categories>("categories.json", out var broken).Clean();
-        categories.Broken = broken;
+        var categories = Read<Categories>("categories.json", out var error).Clean();
+        categories.Broken = error is not null;
         // Grava as listas padrão na primeira vez, para o usuário ter o que editar.
         if (!File.Exists(Path.Combine(ConfigPaths.Root, "categories.json"))) SaveCategories(categories);
         return categories;
