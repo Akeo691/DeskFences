@@ -46,8 +46,14 @@ static class SettingsStore
     }
     public static void Save(Settings settings) { if (!settings.Locked) Write("settings.json", settings); }
 
-    public static List<Rule> LoadRules() => Read<List<Rule>>("rules.json");
-    public static void SaveRules(List<Rule> rules) => Write("rules.json", rules);
+    static bool rulesLocked; // preso por outro programa na abertura: gravar apagaria as regras do usuário
+    public static List<Rule> LoadRules()
+    {
+        var rules = Read<List<Rule>>("rules.json", out var error);
+        rulesLocked = error is not null and not JsonException;
+        return rules;
+    }
+    public static void SaveRules(List<Rule> rules) { if (!rulesLocked) Write("rules.json", rules); }
 
     public static Categories LoadCategories()
     {

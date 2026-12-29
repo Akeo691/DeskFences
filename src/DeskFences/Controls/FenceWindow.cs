@@ -774,7 +774,7 @@ sealed class FenceWindow : Window
     async Task LoadIcon(StackPanel panel, Image image, string key, int pixels)
     {
         var masked = Masked(Tab, key) && Tab.MaskIcons;
-        if (await IconLoader.Get(key, pixels, !Tab.HideOverlays) is not { } icon || (string)panel.Tag != key) return;
+        if (await IconLoader.Get(key, pixels, !Tab.HideOverlays || DesktopItems.DisguisedLink(key)) is not { } icon || (string)panel.Tag != key) return;
         if (masked) icon = IconLoader.Blur(icon);
         if (!bitmaps.TryGetValue(icon, out var bitmap))
         {

@@ -337,6 +337,9 @@ static class SelfTest
         Layout.Assign(order, samples, rules, i => i == samples[0] ? byUser : null, _ => bySmart);
         check(byUser.Items.Count == 1 && byRule.Items.Count == 3 && bySmart.Items.Count == samples.Count - 4, "prioridade: aprendido, rules.json, automática");
 
+        check(new[] { @"C:\x\boleto.pdf.lnk", @"C:\x\Foto.JPG .url" }.All(DesktopItems.DisguisedLink)
+            && !new[] { @"C:\x\Word.lnk", @"C:\x\Versão 1.0.lnk", @"C:\x\boleto.pdf" }.Any(DesktopItems.DisguisedLink), "atalho disfarçado de arquivo mostra a seta");
+
         // O leitor próprio de .lnk tem que concordar com o Shell em todos os atalhos (fictícios e reais).
         var links = samples.Concat(real).Select(i => i.Key).Where(k => k.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)).Distinct().ToList();
         var differ = links.Where(k =>

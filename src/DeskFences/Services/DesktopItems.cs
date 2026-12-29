@@ -17,6 +17,9 @@ static class DesktopItems
         Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory),
     ];
 
+    /// <summary>Atalho que se passa por arquivo ("boleto.pdf.lnk"): a seta aparece mesmo com os selos ocultos.</summary>
+    public static bool DisguisedLink(string key) => System.Text.RegularExpressions.Regex.IsMatch(key, @"\.[a-z][a-z0-9]{1,4}\s*\.(lnk|url|pif)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
     /// <summary>Conteúdo de um portal: só o primeiro nível, pastas antes, sem ocultos.</summary>
     public static List<DesktopItem> List(string folder)
     {
