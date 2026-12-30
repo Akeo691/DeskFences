@@ -52,17 +52,20 @@ static class FenceHost
     // Um pedido que chega com outro em andamento marca "de novo": passar rápido por vários botões deixava alguns vazios.
     static readonly Dictionary<nint, bool> pushing = [];
 
-    public static async void Repaint(nint hwnd, params int[] waits)
+    public static void Repaint(nint hwnd, params int[] waits) => Repaint(hwnd, null, waits);
+
+    /// <param name="canPush">Perguntado antes de cada empurrão: com a caixa aberta de novo, empurrar a faria tremer 1 px.</param>
+    public static async void Repaint(nint hwnd, Func<bool>? canPush, params int[] waits)
     {
         // Sem tempos informados (janela nova): insiste, porque no início o XAML pode estar ocupado.
         // A espera fica fora do bloqueio: a da abertura dura 43 s e deixava os outros pedidos parados (todos os botões ficavam vazios).
         foreach (var wait in waits.Length > 0 ? waits : [500, 3000, 10000, 30000])
         {
             await Task.Delay(wait);
-            if (!await Push(hwnd)) return;
+            if (!await Push(hwnd, canPush)) return;
         }
 
-        static async Task<bool> Push(nint hwnd)
+        static async Task<bool> Push(nint hwnd, Func<bool>? canPush)
         {
             if (pushing.ContainsKey(hwnd)) { pushing[hwnd] = true; return true; }
             pushing[hwnd] = true;
@@ -71,6 +74,7 @@ static class FenceHost
                 while (pushing[hwnd])
                 {
                     pushing[hwnd] = false;
+                    if (canPush?.Invoke() == false) return true;
                     if (!GetWindowRect(hwnd, out var before)) return false;
                     var width = before.R - before.L;
                     Resize(hwnd, width + 1, before.B - before.T);

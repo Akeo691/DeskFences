@@ -111,12 +111,13 @@ sealed class FenceWindow : Window
         root.PointerMoved += OnMoved;
         root.PointerReleased += (_, e) => { root.ReleasePointerCapture(e.Pointer); EndDrag(); };
         root.PointerCaptureLost += (_, _) => EndDrag();
-        root.PointerEntered += (_, _) => { if (!(IsButton && manager.Settings.IconClick) && !rowDrag && Environment.TickCount64 - rowDragEnd > 600) Hover(true); }; // arrastando a linha, o mouse rápido encostava em outro botão e o abria por um instante
+        root.PointerEntered += (_, _) => WantHover();
         // O arraste de um item também dispara a saída. No botão, só fecha se o mouse saiu mesmo: uma dica ou menu por cima também dispara a saída.
-        root.PointerExited += (_, _) => { if (dragging is not null || dragSource) return; if (IsButton) CloseIfOutside(); else Hover(false); };
+        root.PointerExited += (_, _) => { dwell?.Stop(); if (dragging is not null || dragSource) return; if (IsButton) CloseIfOutside(); else Hover(false); };
         root.ActualThemeChanged += (_, _) => ApplyColors();
         // Arrastar um ícone sobre o botão também o abre.
-        root.DragOver += (_, e) => { if (IsButton) Hover(true); OnDragOver(e, Tab); };
+        // O botão não abre com o item em cima: passando por vários, as caixas abriam todas, uma sobre a outra. Basta soltar no botão.
+        root.DragOver += (_, e) => OnDragOver(e, Tab);
         root.DragLeave += (_, _) => { if (IsButton) CloseIfOutside(); }; // passar de um ícone para outro também dispara
         root.Drop += (_, e) => OnDrop(e, Tab);
         // Outro monitor ou outra escala: refaz cabeçalho e ícones no tamanho certo.
@@ -135,7 +136,7 @@ sealed class FenceWindow : Window
             FenceHost.Repaint(Hwnd);
         };
         grid.RightTapped += (_, e) => e.Handled = true;
-        Closed += (_, _) => StopAnimation();
+        Closed += (_, _) => { StopAnimation(); guard?.Stop(); dwell?.Stop(); };
 
         height = TargetHeight();
         ApplyStyle();
@@ -186,7 +187,7 @@ sealed class FenceWindow : Window
     int TargetWidth() => Data.Width + (int)((RowPadding().Left + RowPadding().Right) * Scale);
     int TargetHeight() => (Data.RolledUp && !IsButton && !hovered ? HeaderHeight : FullHeight()) + (int)(RowPadding().Bottom * Scale);
 
-    (int L, int T, int R, int B) clip;
+    (int L, int T, int R, int B) clip, band;
     // Lado em que a caixa abre (em cima/embaixo e, na linha horizontal, para a direita ou para a esquerda do botão).
     int Edge => Strip * 2 + (!Vertical && Place().X < Slot.X ? 1 : 0);
     int stripAt; // de que lado a caixa abria quando a janela foi posta pela última vez
@@ -197,15 +198,36 @@ sealed class FenceWindow : Window
         if (!IsButton)
         {
             // Voltou a ser caixa: sem isto a região recortada do botão ficava e só aparecia o quadradinho.
-            if (clip != default) { clip = default; SetWindowRgn(Hwnd, 0, true); }
+            if (clip != default) { (clip, band) = (default, default); SetWindowRgn(Hwnd, 0, true); }
             return;
         }
         GetWindowRect(Hwnd, out var w);
         var s = known ?? Slot;
-        var now = Mini ? (s.X - w.Left, s.Y - w.Top, s.Right - w.Left, s.Bottom - w.Top) : (0, 0, w.Right - w.Left, w.Bottom - w.Top);
-        if (now == clip) return;
-        clip = now;
-        SetWindowRgn(Hwnd, CreateRectRgn(now.Item1, now.Item2, now.Item3, now.Item4), true); // o sistema passa a ser dono da região
+        var (width, height) = (w.Right - w.Left, w.Bottom - w.Top);
+        var slot = (s.X - w.Left, s.Y - w.Top, s.Right - w.Left, s.Bottom - w.Top);
+        var now = Mini ? slot : (0, 0, width, height);
+        // Aberta, a janela cobriria também os botões vizinhos da linha: soltar um item neles caía na própria cerca.
+        var strip = Mini ? default : Strip switch
+        {
+            2 => (0, 0, width, slot.Item4),
+            8 => (0, slot.Item2, width, height),
+            1 => (0, 0, slot.Item3, height),
+            4 => (slot.Item1, 0, width, height),
+            _ => default,
+        };
+        if (now == clip && strip == band) return;
+        (clip, band) = (now, strip);
+        var region = CreateRectRgn(now.Item1, now.Item2, now.Item3, now.Item4);
+        if (strip != default)
+        {
+            var hole = CreateRectRgn(strip.Item1, strip.Item2, strip.Item3, strip.Item4);
+            var own = CreateRectRgn(slot.Item1, slot.Item2, slot.Item3, slot.Item4);
+            CombineRgn(hole, hole, own, 4); // RGN_DIFF: a faixa sem o próprio botão
+            CombineRgn(region, region, hole, 4);
+            DeleteObject(hole);
+            DeleteObject(own);
+        }
+        SetWindowRgn(Hwnd, region, true); // o sistema passa a ser dono da região
     }
     int FullHeight() => !manager.Settings.AutoSize ? Data.Height
         : HeaderHeight + (int)((Layout.ContentHeight(items.Count, Data.Width / Scale, Tab.IconSize, Tab.Spacing, Tab.ListMode) + (search.Visibility == Visibility.Visible ? 40 : 0)) * Scale);
@@ -448,14 +470,14 @@ sealed class FenceWindow : Window
         if (Math.Abs(shownX - slot.X) <= 1.5 && Math.Abs(shownY - slot.Y) <= 1.5)
         {
             // Posição certa: só reaplica o recorte, que apaga qualquer cópia velha do botão que tenha ficado na área escondida.
-            clip = default;
+            (clip, band) = (default, default);
             Clip();
             return;
         }
         try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "deskfences-botoes.log"), $"{DateTime.Now:HH:mm:ss} {Data.Id} botão aparece em {shownX:F0},{shownY:F0} e devia estar em {slot.X},{slot.Y}; janela {now} margem {root.Margin.Left:F1},{root.Margin.Top:F1}\n"); } catch { }
         SetWindowPos(Hwnd, 0, box.X, box.Y, box.W, box.H, 0x114);
         root.Margin = new Thickness((slot.X - box.X) / Scale, (slot.Y - box.Y) / Scale, 0, 0);
-        clip = default;
+        (clip, band) = (default, default);
         Clip();
     }
 
@@ -475,7 +497,7 @@ sealed class FenceWindow : Window
     }
 
     /// <summary>Animação do ícone quando o mouse o pega e a caixa abre, conforme a escolha: brilho (opacidade), pulinho (tamanho) ou os dois. Só mexe no desenho do ícone; ao fim tudo volta ao valor do estilo.</summary>
-    static readonly (int Ms, double Value)[] Shake = [(0, 0.88), (70, 1.0), (130, 0.93), (190, 1.0), (240, 0.97), (290, 1.0)];
+    static readonly (int Ms, double Value)[] Shake = [(0, 0.88), (40, 1.0), (75, 0.93), (110, 1.0), (140, 0.97), (170, 1.0)];
     static readonly (int Ms, double Value)[] SoftShake = [(0, 0.97), (80, 1.0), (150, 0.985), (220, 1.0)]; // caixa grande: tremer pouco, 3% já se vê
 
     /// <summary>Animação ao abrir a caixa: uma escolha para os botões (quadrado e desenho juntos) e outra para a cerca (fundo e contorno da caixa). Os itens e o cabeçalho nunca animam. Nada passa do tamanho normal. Valem mesmo com as animações do Windows desligadas.</summary>
@@ -505,7 +527,7 @@ sealed class FenceWindow : Window
             Add(scale, "ScaleX", frames);
             Add(scale, "ScaleY", frames);
         }
-        if (buttons is "glow" or "both") { Add(tile, "Opacity", [(0, 0.4), (220, 1.0)]); Add(badge, "Opacity", [(0, 0.3), (260, 1.0)]); }
+        if (buttons is "glow" or "both") { Add(tile, "Opacity", [(0, 0.8), (130, 1.0)]); Add(badge, "Opacity", [(0, 0.7), (150, 1.0)]); } // o brilho caía para ~30%: passando rápido, vários botões ficavam escuros ao mesmo tempo
         if (buttons is "pop" or "both") { Shaking(tile, Shake); Shaking(badge, Shake); }
         if (fence is "glow" or "both") Add(backdrop, "Opacity", [(0, 0), (220, 1.0)]);
         if (fence is "pop" or "both") Shaking(backdrop, SoftShake);
@@ -522,16 +544,21 @@ sealed class FenceWindow : Window
             // Rede de segurança: com o mouse rápido o Windows às vezes não avisa a saída e a caixa ficava aberta. O relógio só roda com a caixa aberta.
             if (value)
             {
+                manager.CloseOthers(this); // com o mouse rápido a saída do outro às vezes não chega: sem isto várias caixas ficavam abertas juntas
                 guard ??= DispatcherQueue.CreateTimer();
-                guard.Interval = TimeSpan.FromMilliseconds(200);
+                guard.Interval = TimeSpan.FromMilliseconds(60);
                 guard.Tick -= GuardTick;
                 guard.Tick += GuardTick;
                 guard.Start();
             }
             else guard?.Stop();
             // Fora do evento do ponteiro: redimensionar dentro dele derrubava o XAML.
+            // Entra-sai-entra rápido enfileirava um pedido por troca; um só basta, ele lê o estado do momento.
+            if (applying) return;
+            applying = true;
             DispatcherQueue.TryEnqueue(() =>
             {
+                applying = false;
                 Reposition();
                 if (hovered) PopIcon();
                 if (hovered) manager.LowerOthers(this); // as cercas nunca sobem: as outras descem
@@ -544,7 +571,34 @@ sealed class FenceWindow : Window
         if (AnyReveals("hover")) { BuildHeader(); LoadItems(); }
     }
 
-    Microsoft.UI.Dispatching.DispatcherQueueTimer? guard;
+    Microsoft.UI.Dispatching.DispatcherQueueTimer? guard, dwell;
+    bool applying;
+
+    /// <summary>
+    /// O mouse chegou: o botão só abre se ele ficar uns 40 ms. Numa passada rápida pela linha nenhum abre nem anima
+    /// (antes todos piscavam e a CPU ia a quase um núcleo). Chamado também ao mover, porque o aviso de entrada se perde
+    /// quando a janela muda de tamanho sob o mouse (a caixa reabria só depois de ~1 s).
+    /// </summary>
+    void WantHover()
+    {
+        // Arrastando a linha, o mouse rápido encostava em outro botão e o abria por um instante.
+        if (hovered || (IsButton && manager.Settings.IconClick) || rowDrag || Environment.TickCount64 - rowDragEnd <= 300) return;
+        if (!IsButton) { Hover(true); return; }
+        if (dwell is null)
+        {
+            dwell = DispatcherQueue.CreateTimer();
+            dwell.Interval = TimeSpan.FromMilliseconds(40);
+            dwell.IsRepeating = false;
+            dwell.Tick += (_, _) => { GetCursorPos(out var p); HoverAt(p.X, p.Y); };
+        }
+        if (!dwell.IsRunning) dwell.Start();
+    }
+
+    /// <summary>Outro botão abriu: este fecha já (menos a cerca de onde sai um arraste).</summary>
+    public void ForceClose()
+    {
+        if (IsButton && hovered && !dragSource && dragging is null) Hover(false);
+    }
     void GuardTick(Microsoft.UI.Dispatching.DispatcherQueueTimer t, object _)
     {
         if (!hovered || !IsButton) { t.Stop(); return; }
@@ -561,7 +615,7 @@ sealed class FenceWindow : Window
             await Task.Delay(wait);
             GetCursorPos(out var p);
             var f = Frame;
-            if (!hovered && !(p.X >= f.X && p.X < f.Right && p.Y >= f.Y && p.Y < f.Bottom)) FenceHost.Repaint(Hwnd, 0);
+            if (!hovered && !(p.X >= f.X && p.X < f.Right && p.Y >= f.Y && p.Y < f.Bottom)) FenceHost.Repaint(Hwnd, () => !hovered, 0);
         }
     }
 
@@ -571,7 +625,14 @@ sealed class FenceWindow : Window
         if (dragSource || dragging is not null || !hovered) return;
         GetCursorPos(out var p);
         var f = Frame;
-        if (p.X < f.X || p.X >= f.Right || p.Y < f.Y || p.Y >= f.Bottom) Hover(false);
+        if (p.X < f.X || p.X >= f.Right || p.Y < f.Y || p.Y >= f.Bottom) { Hover(false); return; }
+        // Na faixa dos botões vizinhos (fora da região da janela) o mouse já é do outro botão: esta caixa fecha.
+        GetWindowRect(Hwnd, out var w);
+        var (x, y) = (p.X - w.Left, p.Y - w.Top);
+        var s = Slot;
+        var inBand = band != default && x >= band.L && x < band.R && y >= band.T && y < band.B;
+        var inSlot = p.X >= s.X && p.X < s.Right && p.Y >= s.Y && p.Y < s.Bottom;
+        if (inBand && !inSlot) Hover(false);
     }
 
     bool DoubleClicked()
@@ -880,6 +941,7 @@ sealed class FenceWindow : Window
     {
         if (dragging is null)
         {
+            if (IsButton && !hovered) WantHover();
             if (InRow && hovered && search.Visibility != Visibility.Visible && OverOtherButton()) { Hover(false); return; }
             var at = HitEdges(e.GetCurrentPoint(root).Position);
             root.Cursor(at switch
@@ -958,7 +1020,7 @@ sealed class FenceWindow : Window
             timers.Add(wait);
             wait.Tick += (_, _) =>
             {
-                if (Environment.TickCount64 - rowDragEnd < 650) return;
+                if (Environment.TickCount64 - rowDragEnd < 350) return;
                 if (!aligned) { aligned = true; manager.RealignRow(); }
                 GetCursorPos(out var c);
                 if ((c.X, c.Y) == last || ++checks > 25) { timers.Remove(wait); wait.Stop(); if ((c.X, c.Y) == last) manager.HoverAt(c.X, c.Y); return; }
@@ -1102,6 +1164,8 @@ sealed class FenceWindow : Window
     [DllImport("user32")] static extern bool GetWindowRect(nint hwnd, out WindowRect r);
     [DllImport("user32")] static extern int SetWindowRgn(nint hwnd, nint region, bool redraw);
     [DllImport("gdi32")] static extern nint CreateRectRgn(int l, int t, int r, int b);
+    [DllImport("gdi32")] static extern int CombineRgn(nint to, nint a, nint b, int mode);
+    [DllImport("gdi32")] static extern bool DeleteObject(nint handle);
     [StructLayout(LayoutKind.Sequential)] struct WindowRect { public int Left, Top, Right, Bottom; }
     [DllImport("user32")] static extern nint BeginDeferWindowPos(int count);
     [DllImport("user32")] static extern nint DeferWindowPos(nint batch, nint hwnd, nint after, int x, int y, int cx, int cy, uint flags);

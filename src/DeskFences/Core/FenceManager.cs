@@ -30,7 +30,7 @@ sealed class FenceManager : IDisposable
     IconWindow? catcher;
     IReadOnlyList<string>? dragging;
     bool hidden, frozen, deferred, rebuilding;
-    readonly DispatcherQueueTimer displayDebounce;
+    readonly DispatcherQueueTimer displayDebounce, peekTimer;
 
     public Dictionary<string, DesktopItem> Items { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
     public IReadOnlyList<string>? Dragging
@@ -59,6 +59,12 @@ sealed class FenceManager : IDisposable
         displayDebounce.Interval = TimeSpan.FromMilliseconds(1200);
         displayDebounce.IsRepeating = false;
         displayDebounce.Tick += (_, _) => ApplyDisplayChange();
+
+        // O Peek some sozinho depois de 6 s; apertar o atalho de novo tira antes.
+        peekTimer = ui.CreateTimer();
+        peekTimer.Interval = TimeSpan.FromSeconds(6);
+        peekTimer.IsRepeating = false;
+        peekTimer.Tick += (_, _) => { if (Peeking) TogglePeek(); };
 
         lasso = new Lasso(
             box => { foreach (var w in windows) w.Selected = !w.IsButton && w.Frame.Intersects(box); }, // botão não se seleciona: o arraste moveria vários
@@ -356,6 +362,8 @@ sealed class FenceManager : IDisposable
         else if (chosen >= first) Join(window.Data, others[chosen - first]);
     }
 
+    public void CloseOthers(FenceWindow top) { foreach (var w in windows) if (w != top) w.ForceClose(); }
+
     public void CloseOutside()
     {
         foreach (var w in windows) w.CloseIfOutside();
@@ -508,6 +516,7 @@ sealed class FenceManager : IDisposable
     public void TogglePeek()
     {
         Peeking = !Peeking;
+        if (Peeking) peekTimer.Start(); else peekTimer.Stop();
         if (Peeking && hidden) SetHidden(false);
         FenceHost.AllowRaise = true;
         foreach (var w in windows)

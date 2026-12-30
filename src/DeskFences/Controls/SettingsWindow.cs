@@ -372,16 +372,20 @@ static class SettingsWindow
 
         void Keys()
         {
-            var page = Page("Atalhos", "Teclas que funcionam em qualquer programa.");
+            var page = Page("Atalhos", "Clique no campo e aperte a nova combinação.");
             Section(page, "Teclas globais");
-            Note(page, "Escreva como Ctrl+Alt+Space.");
+            Note(page, "Também dá para escrever, por exemplo, Ctrl+Alt+Space.");
             void Key(string header, string current, Action<string> set)
             {
                 var box = new TextBox { Text = current, Width = 220, PlaceholderText = "Ex.: Ctrl+Alt+F8" };
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, header);
                 void Commit() { if (box.Text.Trim() != current) { current = box.Text.Trim(); set(current); manager.Save(); tray.RegisterHotkeys(settings); Keys(); } }
                 box.LostFocus += (_, _) => Commit();
-                box.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) Commit(); };
+                box.KeyDown += (_, e) =>
+                {
+                    if (e.Key == Windows.System.VirtualKey.Enter) { Commit(); return; }
+                    if (Combo(e.Key) is { } combo) { box.Text = combo; e.Handled = true; Commit(); } // aperta a combinação em vez de digitar
+                };
                 Card(page, header, "", box);
             }
             Key("Busca rápida", settings.PaletteKey, v => settings.PaletteKey = v);
@@ -461,6 +465,7 @@ static class SettingsWindow
         var focusSearch = new KeyboardAccelerator { Key = Windows.System.VirtualKey.K, Modifiers = Windows.System.VirtualKeyModifiers.Control };
         focusSearch.Invoked += (_, e) => { search.Focus(FocusState.Programmatic); e.Handled = true; };
         nav.KeyboardAccelerators.Add(focusSearch);
+        nav.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden; // sem a dica "Ctrl+K" ao passar o mouse
 
         window = Dialogs.Show("DeskFences", nav, 980, 720);
         // A bandeja e os atalhos também mudam opções: ao voltar para a janela, redesenha a aba se algo mudou.
@@ -476,6 +481,26 @@ static class SettingsWindow
             }
         };
         window.Closed += (_, _) => { window = null; manager.Save(); };
+    }
+
+    // Combinação apertada agora (ex.: "Ctrl+Alt+F8"); nulo se faltar modificador ou a tecla não for letra, número, F1-F24 ou Espaço.
+    static string? Combo(Windows.System.VirtualKey key)
+    {
+        string? name = key switch
+        {
+            >= Windows.System.VirtualKey.A and <= Windows.System.VirtualKey.Z => key.ToString(),
+            >= Windows.System.VirtualKey.Number0 and <= Windows.System.VirtualKey.Number9 => ((int)key - (int)Windows.System.VirtualKey.Number0).ToString(),
+            >= Windows.System.VirtualKey.F1 and <= Windows.System.VirtualKey.F24 => key.ToString(),
+            Windows.System.VirtualKey.Space => "Space",
+            _ => null,
+        };
+        static bool Down(Windows.System.VirtualKey k) => Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(k).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        var mods = new List<string>();
+        if (Down(Windows.System.VirtualKey.Control)) mods.Add("Ctrl");
+        if (Down(Windows.System.VirtualKey.Menu)) mods.Add("Alt");
+        if (Down(Windows.System.VirtualKey.Shift)) mods.Add("Shift");
+        if (Down(Windows.System.VirtualKey.LeftWindows) || Down(Windows.System.VirtualKey.RightWindows)) mods.Add("Win");
+        return name is null || mods.Count == 0 ? null : string.Join('+', [.. mods, name]);
     }
 
     static Windows.UI.Color Hex(string value) =>
